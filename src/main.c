@@ -34,6 +34,7 @@
 
 #include "caves_embed.h"
 #include "libressl_dyn.h"
+#include "presence.h"
 #include "setup_http.h"
 #include "vault.h"
 
@@ -565,6 +566,13 @@ int main(void) {
     }
     sys_ptrace(PT_DETACH, party_pid, 0, 0);
     dlog("ScePartyDaemon detached OK\n");
+
+    /* Start background Rich Presence thread ("Playing <Game> on PlayStation 5") */
+    if (presence_start(token, raw_mode) == 0) {
+        dlog("Rich Presence thread started\n");
+    } else {
+        dlog("WARN: Rich Presence thread failed to start\n");
+    }
     memset(token, 0, sizeof(token));
 
     /* Write state file for PC status reader */
