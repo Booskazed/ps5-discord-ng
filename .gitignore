@@ -2,4 +2,7 @@ out/
 src/caves_embed.h
 token.txt
 *.token
+*.log
+*.h264
+*.pcm
 __pycache__/
