@@ -164,6 +164,7 @@ static pthread_t g_stream_thr;
 static int g_stream_thr_running = 0;
 static std::atomic<int> g_stream_stop{0};
 static std::atomic<int> g_stream_force_kf{0};
+static std::atomic<int> g_want_paused{-1}; /* -1 = no change, 0 = resume, 1 = pause */
 
 /* ---- Stream Media Pump Context ---- */
 struct media_ctx {
@@ -190,6 +191,8 @@ static void *video_pump_thread(void *arg) {
     uint64_t stat_t = t0_ms;
     uint64_t stat_bytes = 0;
     uint32_t stat_frames = 0;
+    uint64_t privacy_since = 0;
+    int paused_sent = 0;
 
     slog("[video] pump started\n");
     while (!m->stop.load() && !g_stream_stop.load()) {
@@ -200,10 +203,37 @@ static void *video_pump_thread(void *arg) {
         int is_kf = 0;
         uint64_t pts_us = 0;
         int n = stream_avcap_read_video(m->cap, raw, raw_cap, &is_kf, &pts_us);
-        if (n == 0) continue; /* privacy frame skipped */
+        if (n == 0) {
+            /* Privacy-guarded / PS5 Home screen (0x8195000e): auto-pause after 500ms */
+            uint64_t t_now = now_ms();
+            if (privacy_since == 0) privacy_since = t_now;
+            if (!paused_sent && (t_now - privacy_since >= 500)) {
+                paused_sent = 1;
+                g_want_paused.store(1);
+                pthread_mutex_lock(&g_mtx);
+                g_st.paused = 1;
+                g_st.live_fps = 0;
+                g_st.live_video_kbps = 0;
+                pthread_mutex_unlock(&g_mtx);
+                slog("[video] Home/privacy screen -> OP 22 STREAM_SET_PAUSED (paused=true)\n");
+            }
+            usleep(33000);
+            continue;
+        }
         if (n < 0) {
             slog("[video] ReadVideo fatal error %#x\n", n);
             break;
+        }
+
+        privacy_since = 0;
+        if (paused_sent) {
+            paused_sent = 0;
+            g_want_paused.store(0);
+            pthread_mutex_lock(&g_mtx);
+            g_st.paused = 0;
+            pthread_mutex_unlock(&g_mtx);
+            stream_avcap_request_keyframe(m->cap);
+            slog("[video] Game resumed -> OP 22 STREAM_SET_PAUSED (paused=false) + keyframe\n");
         }
 
         size_t out_len = 0;
@@ -613,6 +643,7 @@ static void *stream_session_thread(void *arg) {
 
     pthread_mutex_lock(&g_mtx);
     if (g_st.state != STREAM_STATE_ERROR) g_st.state = STREAM_STATE_IDLE;
+    g_st.paused = 0;
     g_st.live_fps = 0;
     g_st.live_video_kbps = 0;
     g_st.dave_version = 0;
@@ -739,6 +770,20 @@ static void *main_gw_thread(void *arg) {
                 };
                 ws_send_json(ws, sc);
             }
+            int want_pause = g_want_paused.exchange(-1);
+            std::string pause_key;
+            pthread_mutex_lock(&g_mtx);
+            if (want_pause >= 0 && !g_stream_key.empty()) {
+                pause_key = g_stream_key;
+            }
+            pthread_mutex_unlock(&g_mtx);
+            if (want_pause >= 0 && !pause_key.empty()) {
+                ws_send_json(ws, {
+                    {"op", 22},
+                    {"d", {{"stream_key", pause_key}, {"paused", want_pause != 0}}}
+                });
+            }
+
             if (do_launch) {
                 pthread_create(&g_stream_thr, NULL, stream_session_thread, NULL);
                 pthread_detach(g_stream_thr);

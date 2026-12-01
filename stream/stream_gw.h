@@ -20,6 +20,7 @@ typedef struct stream_status {
     int in_voice;
 
     stream_state_t state;
+    int paused;
     char last_error[128];
 
     uint32_t width;

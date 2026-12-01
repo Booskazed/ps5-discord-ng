@@ -3,15 +3,51 @@ set -euo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
 OUT="$ROOT/out"
-mkdir -p "$OUT"
+STREAM="$ROOT/stream"
+PREFIX="${DAVE_PREFIX:-$HOME/dave-ps5-test/prefix}"
+BUILD="/tmp/ps5-discord-ng-build"
+
+rm -rf "$BUILD"
+mkdir -p "$OUT" "$BUILD"
 
 export PS5_PAYLOAD_SDK="${PS5_PAYLOAD_SDK:-$HOME/ps5-payload-sdk}"
 export LLVM_CONFIG="${LLVM_CONFIG:-$HOME/bin/llvm-config}"
+export PATH="$PS5_PAYLOAD_SDK/bin:$PATH"
+
 CC="$PS5_PAYLOAD_SDK/bin/prospero-clang"
+CXX="$PS5_PAYLOAD_SDK/bin/prospero-clang++"
 
 bash "$ROOT/caves/build_caves.sh"
-"$CC" -Wall -Wextra -O2 -I"$HERE" -o "$OUT/ps5-discord-ng.elf" \
-    "$HERE/main.c" "$HERE/libressl_dyn.c" "$HERE/vault.c" \
-    "$HERE/remote_auth.c" "$HERE/qr_svg.c" "$HERE/setup_http.c" "$HERE/presence.c" \
-    -lpthread -lkernel_sys
+
+CFLAGS="-Wall -Wextra -O2 -I$HERE -I$STREAM -I$PREFIX/include"
+CXXFLAGS="-Wall -Wextra -O2 -std=c++17 -I$HERE -I$STREAM -I$PREFIX/include"
+
+OBJS=()
+
+for f in main libressl_dyn vault remote_auth qr_svg setup_http presence; do
+    "$CC" $CFLAGS -c "$HERE/$f.c" -o "$BUILD/$f.o"
+    OBJS+=("$BUILD/$f.o")
+done
+
+for f in stream_log stream_avcap stream_ws stream_dave stream_rtp stream_http; do
+    "$CC" $CFLAGS -c "$STREAM/$f.c" -o "$BUILD/$f.o"
+    OBJS+=("$BUILD/$f.o")
+done
+
+"$CXX" $CXXFLAGS -c "$STREAM/stream_gw.cpp" -o "$BUILD/stream_gw.o"
+OBJS+=("$BUILD/stream_gw.o")
+
+"$CXX" "${OBJS[@]}" \
+    "$PREFIX/lib/libdave.a" \
+    "$PREFIX/lib/libmlspp.a" \
+    "$PREFIX/lib/libhpke.a" \
+    "$PREFIX/lib/libbytes.a" \
+    "$PREFIX/lib/libtls_syntax.a" \
+    "$PREFIX/lib/libopus.a" \
+    "$PREFIX/lib/libssl.a" \
+    "$PREFIX/lib/libcrypto.a" \
+    -lpthread -lkernel_sys \
+    -o "$OUT/ps5-discord-ng.elf"
+
+strip --strip-debug "$OUT/ps5-discord-ng.elf"
 echo "OK -> out/ps5-discord-ng.elf ($(stat -c %s "$OUT/ps5-discord-ng.elf") bytes)"

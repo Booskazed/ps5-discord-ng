@@ -14,6 +14,7 @@
  */
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -37,6 +38,18 @@
 #include "presence.h"
 #include "setup_http.h"
 #include "vault.h"
+#include "stream_avcap.h"
+#include "stream_gw.h"
+#include "stream_http.h"
+#include "stream_log.h"
+
+static volatile int g_stream_http_stop = 0;
+
+static void *go_live_http_thread(void *arg) {
+    (void)arg;
+    stream_http_run(SETUP_HTTP_PORT, &g_stream_http_stop);
+    return NULL;
+}
 
 #define DATA_DIR   "/data/discord_ng"
 #define TOKEN_PATH "/data/discord_ng/token.txt"
@@ -574,6 +587,23 @@ int main(void) {
         dlog("WARN: Rich Presence thread failed to start\n");
     }
     memset(token, 0, sizeof(token));
+
+    /* Start integrated native Go Live engine (Avcap2 + Opus + DAVE) + control UI on :8099 */
+    stream_log_init("/data/discord_ng/stream.log");
+    if (stream_avcap_global_init() == 0) {
+        dlog("Go Live Avcap2 initialized\n");
+    } else {
+        dlog("WARN: Go Live Avcap2 init failed\n");
+    }
+    if (stream_gw_start() == 0) {
+        pthread_t http_thr;
+        if (pthread_create(&http_thr, NULL, go_live_http_thread, NULL) == 0) {
+            pthread_detach(http_thr);
+            dlog("Go Live engine + UI started on :%d\n", SETUP_HTTP_PORT);
+        }
+    } else {
+        dlog("WARN: Go Live gateway failed to start\n");
+    }
 
     /* Write state file for PC status reader */
     FILE *sf = fopen(STATE_PATH, "wb");

@@ -34,7 +34,7 @@ static const char INDEX_HTML[] =
 "h1{margin:0 0 6px;font-size:20px;color:#fff;display:flex;align-items:center;gap:10px}"
 ".pill{font-size:12px;padding:3px 9px;border-radius:99px;font-weight:700;text-transform:uppercase}"
 ".p-idle{background:#4e5058;color:#dbdee1}.p-connecting{background:#f0b232;color:#111}"
-".p-live{background:#da373c;color:#fff}.p-error{background:#ed4245;color:#fff}"
+".p-live{background:#da373c;color:#fff}.p-paused{background:#5865f2;color:#fff}.p-error{background:#ed4245;color:#fff}"
 ".sub{color:#949ba4;font-size:13px;margin-bottom:18px}"
 ".row{display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid #383a40;font-size:14px}"
 ".row b{color:#fff}"
@@ -75,7 +75,7 @@ static const char INDEX_HTML[] =
 "</div><script>"
 "async function refresh(){"
 "try{const r=await fetch('/api/status');const s=await r.json();"
-"const p=document.getElementById('pill');p.textContent=s.state.toUpperCase();p.className='pill p-'+s.state;"
+"const p=document.getElementById('pill');const st=(s.state==='live'&&s.paused)?'paused':s.state;p.textContent=st.toUpperCase();p.className='pill p-'+st;"
 "document.getElementById('user').textContent=s.gw_connected?(s.username+' ('+s.user_id+')'):'Connecting...';"
 "document.getElementById('voice').textContent=s.in_voice?('Connected ('+s.channel_id+')'):'Not in a voice channel';"
 "document.getElementById('dave').textContent=s.dave_version>0?('ACTIVE (v'+s.dave_version+')'):(s.state==='live'?'Passthrough':'-');"
@@ -138,7 +138,7 @@ static void handle_client(int cfd) {
         int jlen = snprintf(json_buf, sizeof(json_buf),
             "{\"gw_connected\":%s,\"username\":\"%s\",\"user_id\":\"%s\","
             "\"guild_id\":\"%s\",\"channel_id\":\"%s\",\"in_voice\":%s,"
-            "\"state\":\"%s\",\"last_error\":\"%s\","
+            "\"state\":\"%s\",\"paused\":%s,\"last_error\":\"%s\","
             "\"width\":%u,\"height\":%u,\"fps\":%u,\"bitrate\":%u,"
             "\"dave_version\":%u,\"viewer_count\":%u,"
             "\"video_frames\":%llu,\"video_keyframes\":%llu,\"video_bytes\":%llu,"
@@ -146,7 +146,7 @@ static void handle_client(int cfd) {
             "\"live_video_kbps\":%u,\"live_fps\":%u}",
             st.gw_connected ? "true" : "false", st.username, st.user_id,
             st.guild_id, st.channel_id, st.in_voice ? "true" : "false",
-            state_str(st.state), st.last_error,
+            state_str(st.state), st.paused ? "true" : "false", st.last_error,
             st.width, st.height, st.fps, st.bitrate,
             (unsigned)st.dave_version, st.viewer_count,
             (unsigned long long)st.video_frames,
