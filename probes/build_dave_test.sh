@@ -93,5 +93,19 @@ prospero-cmake -S libdave/cpp -B build-dave \
 cmake --build build-dave -j"$(nproc)"
 cmake --install build-dave
 
+echo "=== 5. libopus ==="
+[ -d opus ] || git clone --depth 1 --branch v1.5.2 https://github.com/xiph/opus.git
+if [ ! -f "$PFX/lib/libopus.a" ]; then
+  rm -rf build-opus
+  prospero-cmake -S opus -B build-opus \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX="$PFX" \
+    -DCMAKE_AR:FILEPATH=/usr/bin/ar \
+    -DCMAKE_RANLIB:FILEPATH=/usr/bin/ranlib \
+    -DOPUS_BUILD_TESTING=OFF -DOPUS_BUILD_PROGRAMS=OFF -DBUILD_SHARED_LIBS=OFF
+  cmake --build build-opus -j"$(nproc)"
+  cmake --install build-opus
+fi
+
 echo "=== SUCCESS ==="
 ls -lh "$PFX/lib/"*.a
