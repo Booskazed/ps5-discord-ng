@@ -155,12 +155,12 @@ static int run_probe_attempt(const char *label, int is_1360) {
     rc = g_av.GetVideoOutMode(&vout_mode);
     plog("sceAvcap2GetVideoOutMode -> %#x (mode=%#x)\n", rc, vout_mode);
 
-    /* QueryVideoEncoderMemorySize (0x90-byte query block, 1280x720 @ 30fps) */
+    /* QueryVideoEncoderMemorySize (0x90-byte query block, 1280x720 @ 30fps, profile=5 Share Screen) */
     uint8_t q[0x90];
     memset(q, 0, sizeof(q));
     put64(q + 0x00, 0x90);
     put64(q + 0x08, 0x28);
-    put64(q + 0x10, 0x200000000ULL);
+    put64(q + 0x10, 0x500000000ULL); /* profile 5 = ScePartyDaemon Share Screen */
     put32(q + 0x18, 3); /* 1280x720 */
     put32(q + 0x1c, 0); /* 30 fps */
     put64(q + 0x30, 0x58);
@@ -200,7 +200,7 @@ static int run_probe_attempt(const char *label, int is_1360) {
     memset(blk, 0, sizeof(blk));
     put64(blk + 0x000, (uint64_t)(0x2e0 + delta));
     put64(blk + 0x008, 0x28);
-    put64(blk + 0x010, 0x200000000ULL);
+    put64(blk + 0x010, 0x500000000ULL); /* profile 5 = Share Screen */
     put32(blk + 0x018, 3); /* 1280x720 */
     put32(blk + 0x01c, 0); /* 30 fps */
 
@@ -240,14 +240,16 @@ static int run_probe_attempt(const char *label, int is_1360) {
     blk[0x2b4 + delta] = 1;
 
     uint64_t vh = 0;
+    uint32_t winning_prof = 5;
     int vrc = g_av.OpenVideo(&vh, blk, 0);
-    plog("sceAvcap2OpenVideo(prof=2) -> %#x (handle=%#lx)\n", vrc, (unsigned long)vh);
+    plog("sceAvcap2OpenVideo(prof=5) -> %#x (handle=%#lx)\n", vrc, (unsigned long)vh);
     if (vrc < 0) {
-        const uint32_t profs[] = {0, 1, 3, 4};
-        for (size_t pi = 0; pi < 4 && vrc < 0; pi++) {
+        const uint32_t profs[] = {6, 7, 8, 9, 10, 2, 0, 1, 3, 4};
+        for (size_t pi = 0; pi < sizeof(profs)/sizeof(profs[0]) && vrc < 0; pi++) {
             put32(blk + 0x014, profs[pi]);
             vrc = g_av.OpenVideo(&vh, blk, 0);
             plog("sceAvcap2OpenVideo(prof=%u) -> %#x (handle=%#lx)\n", profs[pi], vrc, (unsigned long)vh);
+            if (vrc >= 0) winning_prof = profs[pi];
         }
     }
     if (vrc >= 0) {
@@ -259,7 +261,7 @@ static int run_probe_attempt(const char *label, int is_1360) {
             /* Fetch SPS/PPS */
             uint8_t nreq[0x28] = {0}, nout[0x1a8] = {0};
             put64(nreq + 0x00, 0x28);
-            put64(nreq + 0x08, 0x200000000ULL);
+            put64(nreq + 0x08, ((uint64_t)winning_prof) << 32);
             put32(nreq + 0x10, 3); /* 720p */
             put32(nreq + 0x14, 0); /* 30fps */
             int nrc = g_av.GetNonVclNalUnitStream2(nreq, nout);
@@ -302,13 +304,14 @@ static int run_probe_attempt(const char *label, int is_1360) {
         g_av.Close(vh);
     }
 
-    /* Audio capture test (0x38-byte params block) — runs even if video open failed */
+    /* Audio capture test (0x38-byte params block, profile=5 Share Screen) */
     uint8_t ap[0x38] = {0};
     put64(ap + 0x00, 0x38);
     put64(ap + 0x08, 0x18);
+    put32(ap + 0x10, winning_prof);
     uint64_t ah = 0;
     int arc = g_av.OpenAudio(&ah, ap, 0);
-    plog("sceAvcap2OpenAudio -> %#x (handle=%#lx)\n", arc, (unsigned long)ah);
+    plog("sceAvcap2OpenAudio(prof=%u) -> %#x (handle=%#lx)\n", winning_prof, arc, (unsigned long)ah);
     if (arc >= 0) {
         arc = g_av.Start(ah);
         plog("sceAvcap2Start(audio) -> %#x\n", arc);
@@ -316,8 +319,9 @@ static int run_probe_attempt(const char *label, int is_1360) {
             FILE *af = fopen(AUDIO_PATH, "wb");
             uint8_t *abuf = aligned_alloc(64, 0x2000);
             if (abuf) {
-                size_t total_pcm = 0;
-                for (int i = 0; i < 100; i++) {
+                size_t total_pcm = 0, nz_samples = 0;
+                int peak = 0;
+                for (int i = 0; i < 60; i++) {
                     uint8_t ainfo[0x10] = {0};
                     int n = g_av.ReadAudio(ah, abuf, 0x2000, ainfo, 0 /* blocking */);
                     if (n < 0) { plog("  ReadAudio[%d] err=%#x\n", i, n); break; }
@@ -325,10 +329,17 @@ static int run_probe_attempt(const char *label, int is_1360) {
                         plog("  audio[%d]: %d B, info=%016lx %016lx\n",
                              i, n, (unsigned long)get64(ainfo), (unsigned long)get64(ainfo + 8));
                     }
+                    const int16_t *s16 = (const int16_t *)abuf;
+                    for (int k = 0; k < n / 2; k++) {
+                        int v = s16[k] < 0 ? -s16[k] : s16[k];
+                        if (v > 0) nz_samples++;
+                        if (v > peak) peak = v;
+                    }
                     if (af) fwrite(abuf, 1, (size_t)n, af);
                     total_pcm += (size_t)n;
                 }
-                plog("Audio dump complete: %zu B -> %s\n", total_pcm, AUDIO_PATH);
+                plog("Audio dump complete: %zu B (peak=%d nz=%zu) -> %s\n",
+                     total_pcm, peak, nz_samples, AUDIO_PATH);
                 free(abuf);
             }
             if (af) fclose(af);
