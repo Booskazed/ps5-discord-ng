@@ -143,10 +143,12 @@ static stream_ws_t *g_main_ws = NULL;
 
 static stream_status_t g_st;
 static std::string g_session_id;
+static std::string g_voice_session_id;
 
 /* Stream start request & server-update handshake */
 static int g_want_stream = 0;
 static int g_want_stop = 0;
+static int g_waiting_voice_claim = 0;
 static stream_avcap_cfg_t g_req_cfg = { 1280, 720, 30, 5000000, 128000 };
 
 static std::string g_stream_key;
@@ -653,12 +655,13 @@ static void *main_gw_thread(void *arg) {
             }
 
             /* Check pending UI actions */
-            int do_create = 0, do_delete = 0, do_launch = 0;
+            int do_claim_voice = 0, do_create = 0, do_delete = 0, do_launch = 0;
             std::string gid, cid, skey;
             pthread_mutex_lock(&g_mtx);
             if (g_want_stop) {
                 g_want_stop = 0;
                 g_want_stream = 0;
+                g_waiting_voice_claim = 0;
                 g_stream_stop.store(1);
                 if (!g_stream_key.empty()) {
                     skey = g_stream_key;
@@ -667,6 +670,8 @@ static void *main_gw_thread(void *arg) {
                 }
                 g_have_stream_create = 0;
                 g_have_stream_server = 0;
+                if (!g_stream_thr_running && g_st.state != STREAM_STATE_ERROR)
+                    g_st.state = STREAM_STATE_IDLE;
             } else if (g_want_stream && g_st.in_voice && !g_stream_thr_running) {
                 g_want_stream = 0;
                 gid = g_st.guild_id;
@@ -680,7 +685,13 @@ static void *main_gw_thread(void *arg) {
                 g_st.video_bytes = 0;
                 g_st.audio_packets = 0;
                 g_st.audio_bytes = 0;
-                do_create = 1;
+                if (g_voice_session_id != g_session_id) {
+                    g_waiting_voice_claim = 1;
+                    do_claim_voice = 1;
+                } else {
+                    g_waiting_voice_claim = 0;
+                    do_create = 1;
+                }
             }
             if (g_have_stream_create && g_have_stream_server && !g_stream_thr_running) {
                 g_have_stream_create = 0;
@@ -698,8 +709,22 @@ static void *main_gw_thread(void *arg) {
             if (do_delete) {
                 slog("[gw] sending OP 19 STREAM_DELETE (%s)\n", skey.c_str());
                 ws_send_json(ws, {{"op", 19}, {"d", {{"stream_key", skey}}}});
-            } else if (!skey.empty() && !do_create) {
+            } else if (!skey.empty() && !do_create && !do_claim_voice) {
                 ws_send_json(ws, {{"op", 21}, {"d", {{"stream_key", skey}}}});
+            }
+            if (do_claim_voice) {
+                slog("[gw] claiming voice session via OP 4 (guild=%s chan=%s)\n", gid.c_str(), cid.c_str());
+                json vsu = {
+                    {"op", 4},
+                    {"d", {
+                        {"guild_id", gid.empty() ? json(nullptr) : json(gid)},
+                        {"channel_id", cid},
+                        {"self_mute", false},
+                        {"self_deaf", false},
+                        {"self_video", false}
+                    }}
+                };
+                ws_send_json(ws, vsu);
             }
             if (do_create) {
                 slog("[gw] sending OP 18 STREAM_CREATE (guild=%s chan=%s)\n", gid.c_str(), cid.c_str());
@@ -765,7 +790,7 @@ static void *main_gw_thread(void *arg) {
                             std::string uname = d.contains("user") ? d["user"].value("username", "") : "";
                             std::string sid = d.value("session_id", "");
 
-                            std::string found_gid, found_cid;
+                            std::string found_gid, found_cid, found_vsid;
                             if (d.contains("guilds") && d["guilds"].is_array()) {
                                 for (const auto &g : d["guilds"]) {
                                     if (!g.contains("voice_states") || !g["voice_states"].is_array()) continue;
@@ -774,6 +799,7 @@ static void *main_gw_thread(void *arg) {
                                             vs.contains("channel_id") && vs["channel_id"].is_string()) {
                                             found_gid = g.value("id", "");
                                             found_cid = vs["channel_id"].get<std::string>();
+                                            found_vsid = vs.value("session_id", "");
                                             break;
                                         }
                                     }
@@ -788,13 +814,15 @@ static void *main_gw_thread(void *arg) {
                             if (!found_cid.empty()) {
                                 snprintf(g_st.guild_id, sizeof(g_st.guild_id), "%s", found_gid.c_str());
                                 snprintf(g_st.channel_id, sizeof(g_st.channel_id), "%s", found_cid.c_str());
+                                g_voice_session_id = found_vsid;
                                 g_st.in_voice = 1;
                             }
                             pthread_mutex_unlock(&g_mtx);
-                            slog("[gw] READY user=%s (%s) in_voice=%d chan=%s\n",
-                                 uname.c_str(), uid.c_str(), !found_cid.empty(), found_cid.c_str());
+                            slog("[gw] READY user=%s (%s) sid=%.8s in_voice=%d chan=%s\n",
+                                 uname.c_str(), uid.c_str(), sid.c_str(), !found_cid.empty(), found_cid.c_str());
                         } else if (evt == "VOICE_STATE_UPDATE") {
                             std::string uid = d.value("user_id", "");
+                            std::string vsid = d.value("session_id", "");
                             pthread_mutex_lock(&g_mtx);
                             if (uid == g_st.user_id) {
                                 if (d.contains("channel_id") && d["channel_id"].is_string()) {
@@ -803,13 +831,21 @@ static void *main_gw_thread(void *arg) {
                                                           ? d["guild_id"].get<std::string>() : "";
                                     snprintf(g_st.guild_id, sizeof(g_st.guild_id), "%s", gid_new.c_str());
                                     snprintf(g_st.channel_id, sizeof(g_st.channel_id), "%s", cid_new.c_str());
+                                    g_voice_session_id = vsid;
                                     g_st.in_voice = 1;
-                                    slog("[gw] self joined voice guild=%s chan=%s\n",
-                                         gid_new.c_str(), cid_new.c_str());
+                                    int ours = (vsid == g_session_id);
+                                    slog("[gw] self joined voice guild=%s chan=%s vsid=%.8s ours=%d\n",
+                                         gid_new.c_str(), cid_new.c_str(), vsid.c_str(), ours);
+                                    if (g_waiting_voice_claim && ours) {
+                                        g_waiting_voice_claim = 0;
+                                        g_want_stream = 1;
+                                    }
                                 } else {
                                     g_st.in_voice = 0;
                                     g_st.guild_id[0] = '\0';
                                     g_st.channel_id[0] = '\0';
+                                    g_voice_session_id.clear();
+                                    g_waiting_voice_claim = 0;
                                     g_want_stop = 1;
                                     slog("[gw] self left voice -> stopping stream\n");
                                 }
@@ -842,11 +878,18 @@ static void *main_gw_thread(void *arg) {
                             pthread_mutex_unlock(&g_mtx);
                             slog("[gw] STREAM_SERVER_UPDATE endpoint=%s\n", g_stream_endpoint.c_str());
                         } else if (evt == "STREAM_DELETE") {
-                            slog("[gw] STREAM_DELETE reason=%s\n", d.value("reason", "").c_str());
+                            std::string reason = d.value("reason", "");
+                            slog("[gw] STREAM_DELETE reason=%s\n", reason.c_str());
                             pthread_mutex_lock(&g_mtx);
                             g_stream_stop.store(1);
                             g_stream_key.clear();
                             g_st.viewer_count = 0;
+                            if (!g_stream_thr_running) {
+                                g_st.state = STREAM_STATE_ERROR;
+                                snprintf(g_st.last_error, sizeof(g_st.last_error),
+                                         "Stream closed by Discord (%s)",
+                                         reason.empty() ? "unknown" : reason.c_str());
+                            }
                             pthread_mutex_unlock(&g_mtx);
                         }
                     }
