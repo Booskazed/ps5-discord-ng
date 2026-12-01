@@ -55,6 +55,9 @@ typedef int (*fn_req_keyframe_t)(uint64_t handle);
 
 typedef int (*fn_ra_get_list_t)(uint32_t ids[32]);
 typedef int (*fn_ra_slot_t)(uint32_t fid, uint32_t *slot, uint32_t *x);
+typedef int (*fn_ra_change_state_t)(uint32_t fid, const char *state, uint32_t arg3, uint32_t pid);
+
+#define RA_FID_SCREEN_SHARE 165u /* 0xa5: SCE_RESOURCE_ARBITRATOR_FEATURE_ID_SCREEN_SHARE */
 
 static struct {
     fn_init_t          Initialize;
@@ -75,8 +78,9 @@ static struct {
     fn_req_keyframe_t  RequestKeyFrame;
 } g_av;
 
-static fn_ra_get_list_t g_ra_get_list = NULL;
-static fn_ra_slot_t     g_ra_slot     = NULL;
+static fn_ra_get_list_t     g_ra_get_list     = NULL;
+static fn_ra_slot_t         g_ra_slot         = NULL;
+static fn_ra_change_state_t g_ra_change_state = NULL;
 
 static int resolve_all(void) {
     int res = 0;
@@ -88,9 +92,11 @@ static int resolve_all(void) {
     int h_ra   = sceKernelLoadStartModule("/system/common/lib/libSceResourceArbitrator.sprx", 0, NULL, 0, NULL, &res);
     plog("Preload: libc=%#x ipmi=%#x avs=%#x ra=%#x\n", h_libc, h_ipmi, h_avs, h_ra);
     if (h_ra >= 0) {
-        g_ra_get_list = (fn_ra_get_list_t)kernel_dynlib_resolve(me, (uint32_t)h_ra, "fBX+DBOwNis");
-        g_ra_slot     = (fn_ra_slot_t)kernel_dynlib_resolve(me, (uint32_t)h_ra, "rMJnXXj6GIo");
-        plog("RA NIDs: GetFeatureIdList=%p slotLookup=%p\n", (void *)g_ra_get_list, (void *)g_ra_slot);
+        g_ra_get_list     = (fn_ra_get_list_t)kernel_dynlib_resolve(me, (uint32_t)h_ra, "fBX+DBOwNis");
+        g_ra_slot         = (fn_ra_slot_t)kernel_dynlib_resolve(me, (uint32_t)h_ra, "rMJnXXj6GIo");
+        g_ra_change_state = (fn_ra_change_state_t)kernel_dynlib_resolve(me, (uint32_t)h_ra, "CYjfezkWcaE");
+        plog("RA NIDs: GetList=%p slot=%p ChangeState=%p\n",
+             (void *)g_ra_get_list, (void *)g_ra_slot, (void *)g_ra_change_state);
     }
 
     int h = sceKernelLoadStartModule("/system/common/lib/libSceAvcap2.sprx", 0, NULL, 0, NULL, &res);
@@ -156,31 +162,20 @@ int main(void) {
     rc = g_av.GetVideoOutMode(&vout_mode);
     plog("GetVideoOutMode -> %#x (mode=%#x)\n", rc, vout_mode);
 
-    /* Find display-owner feature_id using NPXS40100's own rMJnXXj6GIo lookup */
-    uint32_t feature_id = 0;
-    int have_fid = 0;
-    uint32_t ra_ids[32];
-    memset(ra_ids, 0xff, sizeof(ra_ids));
-    if (g_ra_get_list) {
-        int rrc = g_ra_get_list(ra_ids);
-        plog("GetFeatureIdList -> %#x\n", rrc);
-        if (rrc >= 0) {
-            for (int i = 0; i < 32 && ra_ids[i] != 0xffffffffu; i++) {
-                uint32_t slot = 0xffffffffu, x = 0;
-                int srs = g_ra_slot ? g_ra_slot(ra_ids[i], &slot, &x) : -1;
-                plog("  [%d] fid=%#x -> slot_rc=%#x slot=%#x x=%#x\n", i, ra_ids[i], srs, slot, x);
-                if (srs == 0 && (slot <= 2 || slot == 10) && !have_fid) {
-                    feature_id = ra_ids[i];
-                    have_fid = 1;
-                }
-            }
-            if (!have_fid && ra_ids[0] != 0xffffffffu) {
-                feature_id = ra_ids[0];
-                have_fid = 1;
-            }
-        }
+    /* Acquire SCREEN_SHARE (165 / 0xa5) display slot in ResourceArbitrator! */
+    uint32_t feature_id = RA_FID_SCREEN_SHARE;
+    int ra_started = 0;
+    if (g_ra_change_state) {
+        int crc = g_ra_change_state(feature_id, "RUNNING", 0, (uint32_t)getpid());
+        plog("sceResourceArbitratorChangeState(%u, RUNNING, 0, %d) -> %#x\n",
+             feature_id, (int)getpid(), crc);
+        if (crc >= 0) ra_started = 1;
     }
-    plog("Selected display-owner feature_id=%#x (have_fid=%d)\n", feature_id, have_fid);
+    if (g_ra_slot) {
+        uint32_t slot = 0xffffffffu, x = 0;
+        int srs = g_ra_slot(feature_id, &slot, &x);
+        plog("slotLookup(%u / %#x) -> rc=%#x slot=%#x x=%#x\n", feature_id, feature_id, srs, slot, x);
+    }
 
     /* Sanity check: GetNonVclNalUnitStream2 (SPS/PPS) before OpenVideo */
     uint8_t nreq[0x28] = {0}, nout[0x1a8] = {0};
@@ -374,6 +369,10 @@ int main(void) {
 
     if (have_enc_mem) g_av.FreeEncoderVideoMemory(enc_mem + 0x10, enc_mem + 0x30);
     g_av.Terminate();
+    if (ra_started && g_ra_change_state) {
+        int crc = g_ra_change_state(feature_id, "STOP", 0, (uint32_t)getpid());
+        plog("sceResourceArbitratorChangeState(%u, STOP) -> %#x\n", feature_id, crc);
+    }
 
 out:
     plog("avcap2-probe v2 done.\n");
