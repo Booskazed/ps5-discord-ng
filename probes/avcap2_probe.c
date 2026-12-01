@@ -184,8 +184,13 @@ static int run_probe_attempt(const char *label, int is_1360) {
         put64(enc_mem + 0x00, 0x50);
         put32(enc_mem + 0x08, 1); /* mode = 1 (direct memory) */
         rc = g_av.AllocateVideoEncoderMemory(enc_sz, enc_align, enc_mem + 0x10, enc_mem + 0x30);
-        plog("AllocateVideoEncoderMemory -> %#x (a=%#lx b=%#lx)\n",
-             rc, (unsigned long)get64(enc_mem + 0x10), (unsigned long)get64(enc_mem + 0x30));
+        plog("AllocateVideoEncoderMemory -> %#x\n", rc);
+        plog("  enc_a: sz=%#lx unk=%#lx addr=%#lx len=%#lx\n",
+             (unsigned long)get64(enc_mem+0x10), (unsigned long)get64(enc_mem+0x18),
+             (unsigned long)get64(enc_mem+0x20), (unsigned long)get64(enc_mem+0x28));
+        plog("  enc_b: sz=%#lx unk=%#lx addr=%#lx len=%#lx\n",
+             (unsigned long)get64(enc_mem+0x30), (unsigned long)get64(enc_mem+0x38),
+             (unsigned long)get64(enc_mem+0x40), (unsigned long)get64(enc_mem+0x48));
         if (rc >= 0) have_enc_mem = 1;
     }
 
@@ -236,7 +241,15 @@ static int run_probe_attempt(const char *label, int is_1360) {
 
     uint64_t vh = 0;
     int vrc = g_av.OpenVideo(&vh, blk, 0);
-    plog("sceAvcap2OpenVideo -> %#x (handle=%#lx)\n", vrc, (unsigned long)vh);
+    plog("sceAvcap2OpenVideo(prof=2) -> %#x (handle=%#lx)\n", vrc, (unsigned long)vh);
+    if (vrc < 0) {
+        const uint32_t profs[] = {0, 1, 3, 4};
+        for (size_t pi = 0; pi < 4 && vrc < 0; pi++) {
+            put32(blk + 0x014, profs[pi]);
+            vrc = g_av.OpenVideo(&vh, blk, 0);
+            plog("sceAvcap2OpenVideo(prof=%u) -> %#x (handle=%#lx)\n", profs[pi], vrc, (unsigned long)vh);
+        }
+    }
     if (vrc >= 0) {
         rc = g_av.Start(vh);
         plog("sceAvcap2Start(video) -> %#x\n", rc);
@@ -265,7 +278,7 @@ static int run_probe_attempt(const char *label, int is_1360) {
                 for (int i = 0; i < 60; i++) {
                     uint8_t info[0x70] = {0};
                     if (i == 0) g_av.RequestKeyFrame(vh);
-                    int n = g_av.ReadVideo(vh, vbuf, vcap, info, 1);
+                    int n = g_av.ReadVideo(vh, vbuf, vcap, info, 0 /* blocking */);
                     if (n < 0) {
                         plog("  ReadVideo[%d] err=%#x\n", i, n);
                         if (n != (int)0x8195000e) break;
@@ -306,7 +319,7 @@ static int run_probe_attempt(const char *label, int is_1360) {
                 size_t total_pcm = 0;
                 for (int i = 0; i < 100; i++) {
                     uint8_t ainfo[0x10] = {0};
-                    int n = g_av.ReadAudio(ah, abuf, 0x2000, ainfo, 1);
+                    int n = g_av.ReadAudio(ah, abuf, 0x2000, ainfo, 0 /* blocking */);
                     if (n < 0) { plog("  ReadAudio[%d] err=%#x\n", i, n); break; }
                     if (i < 3) {
                         plog("  audio[%d]: %d B, info=%016lx %016lx\n",
