@@ -97,13 +97,24 @@ static struct {
     fn_req_keyframe_t  RequestKeyFrame;
 } g_av;
 
+typedef int (*fn_ra_get_list_t)(uint32_t ids[32]);
+static fn_ra_get_list_t g_ra_get_list = NULL;
+
 static int resolve_avcap2(void) {
     int res = 0;
-    /* Preload libSceAvcap2's dependencies (libSceLibcInternal + libSceIpmi) */
+    /* Preload dependencies (libSceLibcInternal + libSceIpmi + libSceAvSetting) */
     int h_libc = sceKernelLoadStartModule("/system/common/lib/libSceLibcInternal.sprx", 0, NULL, 0, NULL, &res);
     plog("LoadStart libSceLibcInternal.sprx -> h=%#x res=%#x\n", h_libc, res);
     int h_ipmi = sceKernelLoadStartModule("/system/common/lib/libSceIpmi.sprx", 0, NULL, 0, NULL, &res);
     plog("LoadStart libSceIpmi.sprx -> h=%#x res=%#x\n", h_ipmi, res);
+    int h_avs = sceKernelLoadStartModule("/system/common/lib/libSceAvSetting.sprx", 0, NULL, 0, NULL, &res);
+    plog("LoadStart libSceAvSetting.sprx -> h=%#x res=%#x\n", h_avs, res);
+    int h_ra = sceKernelLoadStartModule("/system/common/lib/libSceResourceArbitrator.sprx", 0, NULL, 0, NULL, &res);
+    plog("LoadStart libSceResourceArbitrator.sprx -> h=%#x res=%#x\n", h_ra, res);
+    if (h_ra >= 0) {
+        g_ra_get_list = (fn_ra_get_list_t)kernel_dynlib_resolve(getpid(), (uint32_t)h_ra, "fBX+DBOwNis");
+        plog("Resolve sceResourceArbitratorGetFeatureIdList -> %p\n", (void *)g_ra_get_list);
+    }
 
     int h = sceKernelLoadStartModule("/system/common/lib/libSceAvcap2.sprx", 0, NULL, 0, NULL, &res);
     plog("LoadStart libSceAvcap2.sprx -> h=%#x res=%#x\n", h, res);
@@ -155,6 +166,25 @@ static int run_probe_attempt(const char *label, int is_1360) {
     rc = g_av.GetVideoOutMode(&vout_mode);
     plog("sceAvcap2GetVideoOutMode -> %#x (mode=%#x)\n", rc, vout_mode);
 
+    /* Query currently active ResourceArbitrator feature IDs (required in blk+0x28!) */
+    uint32_t feature_id = 0;
+    uint32_t ra_ids[32];
+    memset(ra_ids, 0, sizeof(ra_ids));
+    if (g_ra_get_list) {
+        int rrc = g_ra_get_list(ra_ids);
+        plog("sceResourceArbitratorGetFeatureIdList -> %#x\n", rrc);
+        if (rrc >= 0) {
+            plog("  active feature_ids:");
+            for (int i = 0; i < 32; i++) {
+                if (ra_ids[i] != 0) {
+                    plog(" [%d]=%#x", i, ra_ids[i]);
+                    if (!feature_id) feature_id = ra_ids[i];
+                }
+            }
+            plog("\n  using feature_id=%#x\n", feature_id);
+        }
+    }
+
     /* QueryVideoEncoderMemorySize (0x90-byte query block, 1280x720 @ 30fps, profile=5 Share Screen) */
     uint8_t q[0x90];
     memset(q, 0, sizeof(q));
@@ -163,6 +193,7 @@ static int run_probe_attempt(const char *label, int is_1360) {
     put64(q + 0x10, 0x500000000ULL); /* profile 5 = ScePartyDaemon Share Screen */
     put32(q + 0x18, 3); /* 1280x720 */
     put32(q + 0x1c, 0); /* 30 fps */
+    put32(q + 0x28, feature_id);
     put64(q + 0x30, 0x58);
     put64(q + 0x38, 0x18);
     put64(q + 0x50, 0x10);
@@ -203,6 +234,7 @@ static int run_probe_attempt(const char *label, int is_1360) {
     put64(blk + 0x010, 0x500000000ULL); /* profile 5 = Share Screen */
     put32(blk + 0x018, 3); /* 1280x720 */
     put32(blk + 0x01c, 0); /* 30 fps */
+    put32(blk + 0x028, feature_id); /* active ResourceArbitrator feature_id! */
 
     put64(blk + 0x030, 0x58);
     put64(blk + 0x038, 0x18);
@@ -264,6 +296,7 @@ static int run_probe_attempt(const char *label, int is_1360) {
             put64(nreq + 0x08, ((uint64_t)winning_prof) << 32);
             put32(nreq + 0x10, 3); /* 720p */
             put32(nreq + 0x14, 0); /* 30fps */
+            put32(nreq + 0x20, feature_id);
             int nrc = g_av.GetNonVclNalUnitStream2(nreq, nout);
             plog("GetNonVclNalUnitStream2 -> %#x\n", nrc);
             if (nrc >= 0 && vf) {
@@ -304,14 +337,15 @@ static int run_probe_attempt(const char *label, int is_1360) {
         g_av.Close(vh);
     }
 
-    /* Audio capture test (0x38-byte params block, profile=5 Share Screen) */
+    /* Audio capture test (0x38-byte params block: format=0 PCM, feature_id at +0x1c) */
     uint8_t ap[0x38] = {0};
     put64(ap + 0x00, 0x38);
     put64(ap + 0x08, 0x18);
-    put32(ap + 0x10, winning_prof);
+    put32(ap + 0x10, 0); /* 0 = 48kHz stereo S16 PCM */
+    put32(ap + 0x1c, feature_id);
     uint64_t ah = 0;
     int arc = g_av.OpenAudio(&ah, ap, 0);
-    plog("sceAvcap2OpenAudio(prof=%u) -> %#x (handle=%#lx)\n", winning_prof, arc, (unsigned long)ah);
+    plog("sceAvcap2OpenAudio(fmt=0, fid=%#x) -> %#x (handle=%#lx)\n", feature_id, arc, (unsigned long)ah);
     if (arc >= 0) {
         arc = g_av.Start(ah);
         plog("sceAvcap2Start(audio) -> %#x\n", arc);
