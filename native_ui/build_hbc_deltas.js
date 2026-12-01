@@ -47,10 +47,11 @@ function patchControlCenter(inPath, label) {
   if (!cg) throw new Error(`${label}: F${fid} ip 693 is not CompleteGenerator`);
 
   const strId = h.header.stringCount; // first appended string = "__dngPatchCard"
-  const rGlob = f.frameSize;     // r39
-  const rKey  = f.frameSize + 1; // r40
-  const rFn   = f.frameSize + 2; // r41
-  const newFrame = f.frameSize + 3;
+  // At ip 693 (right before CompleteGenerator; Ret r2), r3/r4/r5 are completely dead
+  // and well within the stock frameSize (39) — hbc_rebuild does not resize frameSize.
+  const rGlob = 3;
+  const rKey  = 4;
+  const rFn   = 5;
 
   // Hook snippet inserted right before CompleteGenerator (ip 693):
   //   GetGlobalObject rGlob
@@ -88,7 +89,7 @@ function patchControlCenter(inPath, label) {
   const newBody = Buffer.concat([head, hook, tail]);
   const { out: patched } = rebuild(inPath, {
     adds: [{ text: '__dngPatchCard' }],
-    funcPatches: [{ fid, newBody, frameSize: newFrame }],
+    funcPatches: [{ fid, newBody }],
   });
 
   // Sanity-check patched bytecode disassembles cleanly
@@ -119,10 +120,10 @@ function patchActionCards(inPath, label) {
   if (!j16) throw new Error(`${label}: F${fid} ip 16 is not JmpTrue`);
 
   const strId = h.header.stringCount; // "__dngHandleAction"
-  const rGlob = f.frameSize;     // r14
-  const rKey  = f.frameSize + 1; // r15
-  const rFn   = f.frameSize + 2; // r16
-  const newFrame = f.frameSize + 3;
+  // At ip 16, only r0..r3 are live; r6/r7/r8 are unused and within stock frameSize (14).
+  const rGlob = 6;
+  const rKey  = 7;
+  const rFn   = 8;
 
   // Hook snippet inserted at ip 16 (r2=action, r0=params, r3=undefined):
   //   GetGlobalObject rGlob
@@ -150,7 +151,7 @@ function patchActionCards(inPath, label) {
   const newBody = Buffer.concat([orig.subarray(0, 16), hook, orig.subarray(16)]);
   const { out: patched } = rebuild(inPath, {
     adds: [{ text: '__dngHandleAction' }],
-    funcPatches: [{ fid, newBody, frameSize: newFrame }],
+    funcPatches: [{ fid, newBody }],
   });
 
   const tmp = path.join(REPO, 'out', `_tmp_${label}.hbc`);
