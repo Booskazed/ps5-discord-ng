@@ -1,0 +1,559 @@
+/* ps5-discord-ng standalone installer payload (FW 13.20).
+ *
+ * Maps real RWX code caves (via remote SYS_mmap + kernel_mprotect PROT_RWX)
+ * inside SceShellUI and ScePartyDaemon while each process is safely stopped
+ * with PT_ATTACH, writes the compiled caves + relocated trampolines, and
+ * patches the 8 hook entry points.
+ *
+ * Config files on PS5:
+ *   /data/discord_ng/token.txt   (ASCII token; optional "Bearer " or "raw " prefix)
+ *   /data/discord_ng/mode.txt    (optional: "Bearer" or "raw"; default Bearer)
+ * Outputs:
+ *   /data/discord_ng/state.txt   (PIDs, module bases, cave addresses for status.py)
+ *   /data/discord_ng/discord_ng.log
+ */
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/mman.h>
+#include <sys/ptrace.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/sysctl.h>
+#include <sys/wait.h>
+#include <machine/reg.h>
+#include <ps5/kernel.h>
+#include <ps5/klog.h>
+#include <ps5/mdbg.h>
+
+#include "caves_embed.h"
+#include "libressl_dyn.h"
+#include "setup_http.h"
+#include "vault.h"
+
+#define DATA_DIR   "/data/discord_ng"
+#define TOKEN_PATH "/data/discord_ng/token.txt"
+#define MODE_PATH  "/data/discord_ng/mode.txt"
+#define REAUTH_PATH "/data/discord_ng/reauth"
+#define PID_PATH    "/data/discord_ng/pid"
+#define STATE_PATH "/data/discord_ng/state.txt"
+#define LOG_PATH   "/data/discord_ng/discord_ng.log"
+
+/* FW 13.20 offsets */
+#define OFF_DA_CHECK_AVAIL  0x7410u
+#define OFF_DA_GET_TOKEN    0xAB40u
+#define OFF_DA_ON_NP_STATE  0xF7B0u
+#define OFF_DA_GET_LINK_ST  0xFD50u
+#define OFF_DA_GET_CSUS_ST  0x101E0u
+#define OFF_DA_GET_AVAIL    0x12940u
+#define OFF_DA_IS_SIGNIN    0x15A80u
+#define OFF_DA_SEND_TEXT    0x55F00u
+#define OFF_DA_AVAIL_FLAG   0x118C13u
+
+#define OFF_MONO_DOMAIN_GET 0x46520u
+#define OFF_MONO_STRING_NEW 0x1F000u
+#define OFF_MONO_WBARRIER   0xCED0u
+
+#define OFF_PD_TOKEN_JOB    0x212BD0u
+#define OFF_PD_JOIN_START   0x2163B0u
+#define OFF_PD_ON_CSUS      0x216710u
+#define OFF_PD_GET_USERCTX  0x21A0B0u
+#define OFF_PD_STR_ASSIGN   0x2220u
+#define OFF_PD_GET_SEC      0x20EA30u
+#define OFF_PD_CANARY_PTR   0xB62798u
+
+#define SH_CAVE_SIZE 0x1000u
+#define PD_CAVE_SIZE 0x1000u
+#define TRAMP_GET_AVAIL_OFF 0x0C00u
+#define TRAMP_SEND_TEXT_OFF 0x0C40u
+#define TRAMP_USERCTX_OFF   0x0C00u
+
+static FILE *g_log = NULL;
+
+static void dlog(const char *fmt, ...) {
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    klog_printf("[discord-ng] %s", buf);
+    printf("[discord-ng] %s", buf);
+    if (g_log) {
+        fputs(buf, g_log);
+        fflush(g_log);
+    }
+}
+
+static void put64(uint8_t *p, uint64_t v) { memcpy(p, &v, 8); }
+static void put32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
+
+/* ---- Process & ptrace helpers (proven pattern from ps5-wh-widgets/remote.c) ---- */
+#define KP_PID_OFF 72
+static int scan_needle(const uint8_t *p, int size, const char *n, size_t nl) {
+    for (int i = 0; i + (int)nl + 1 <= size; i++)
+        if (p[i] == n[0] && !memcmp(p + i, n, nl) && p[i + nl] == '\0') return i;
+    return -1;
+}
+
+static pid_t find_pid(const char *comm) {
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PROC, 0};
+    pid_t me = getpid(), found = -1;
+    size_t sz = 0, nl = strlen(comm);
+    if (sysctl(mib, 4, NULL, &sz, NULL, 0)) return -1;
+    uint8_t *buf = malloc(sz);
+    if (!buf) return -1;
+    if (sysctl(mib, 4, buf, &sz, NULL, 0)) { free(buf); return -1; }
+    for (uint8_t *p = buf; p < buf + sz; ) {
+        int ss = *(int *)p;
+        if (ss <= 0 || p + ss > buf + sz) break;
+        pid_t pid = *(pid_t *)(p + KP_PID_OFF);
+        if (scan_needle(p, ss, comm, nl) >= 0 && pid != me) found = pid;
+        p += ss;
+    }
+    free(buf);
+    return found;
+}
+
+static int sys_ptrace(int req, pid_t pid, caddr_t addr, int data) {
+    uint8_t pc[16];
+    memset(pc, 0xff, sizeof(pc));
+    pid_t me = getpid();
+    uint8_t caps[16];
+    uint64_t authid = kernel_get_ucred_authid(me);
+    if (!authid || kernel_get_ucred_caps(me, caps)) return -1;
+    if (kernel_set_ucred_authid(me, 0x4800000000010003L)) return -1;
+    if (kernel_set_ucred_caps(me, pc)) return -1;
+    int ret = (int)__syscall(SYS_ptrace, req, pid, addr, data);
+    kernel_set_ucred_authid(me, authid);
+    kernel_set_ucred_caps(me, caps);
+    return ret;
+}
+
+static int ptg(pid_t pid, struct reg *r) { return sys_ptrace(PT_GETREGS, pid, (caddr_t)r, 0); }
+static int pts(pid_t pid, struct reg *r) { return sys_ptrace(PT_SETREGS, pid, (caddr_t)r, 0); }
+static int remote_read(pid_t pid, uintptr_t a, void *o, size_t l) { return mdbg_copyout(pid, (intptr_t)a, o, l); }
+static int remote_write_d(pid_t pid, uintptr_t a, const void *s, size_t l) {
+    struct ptrace_io_desc iod = {0};
+    iod.piod_op = PIOD_WRITE_D;
+    iod.piod_offs = (void *)a;
+    iod.piod_addr = (void *)s;
+    iod.piod_len = l;
+    return sys_ptrace(PT_IO, pid, (caddr_t)&iod, 0);
+}
+
+static uintptr_t gadget_of(pid_t pid) {
+    intptr_t a = kernel_dynlib_resolve(pid, 0x1, "HoLVWNanBBc");
+    if (!a) a = kernel_dynlib_resolve(pid, 0x2001, "HoLVWNanBBc");
+    return a ? (uintptr_t)a + 0xa : 0;
+}
+
+static int remote_syscall(pid_t pid, uintptr_t g, uint64_t sn,
+                          uint64_t a0, uint64_t a1, uint64_t a2,
+                          uint64_t a3, uint64_t a4, uint64_t a5, uint64_t *ret) {
+    struct reg bak, jmp;
+    if (ptg(pid, &bak)) return -1;
+    jmp = bak;
+    jmp.r_rax = (int64_t)sn;
+    jmp.r_rdi = a0; jmp.r_rsi = a1; jmp.r_rdx = a2;
+    jmp.r_r10 = a3; jmp.r_r8  = a4; jmp.r_r9  = a5;
+    jmp.r_rip = (int64_t)g;
+    if (pts(pid, &jmp)) return -1;
+    int rc = -1;
+    for (int i = 0; i < 1000; i++) {
+        if (sys_ptrace(PT_STEP, pid, (caddr_t)1, 0)) break;
+        if (waitpid(pid, 0, 0) == -1) break;
+        if (ptg(pid, &jmp)) break;
+        if ((uint64_t)jmp.r_rsp > (uint64_t)bak.r_rsp) {
+            *ret = (uint64_t)jmp.r_rax;
+            rc = 0;
+            break;
+        }
+    }
+    if (pts(pid, &bak)) rc = -1;
+    return rc;
+}
+
+static uintptr_t remote_mmap_rwx(pid_t pid, uintptr_t g, size_t len) {
+    uint64_t ret = 0;
+    int src = remote_syscall(pid, g, 477 /* SYS_mmap */, 0, len,
+                             PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS,
+                             (uint64_t)-1, 0, &ret);
+    if (src || ret == (uint64_t)MAP_FAILED || !ret) {
+        dlog("remote_mmap(%zu) failed rc=%d ret=%#lx\n", len, src, (unsigned long)ret);
+        return 0;
+    }
+    int mr = kernel_mprotect(pid, (intptr_t)ret, len, PROT_READ | PROT_WRITE | PROT_EXEC);
+    if (mr) {
+        dlog("kernel_mprotect RWX @%#lx failed rc=%d\n", (unsigned long)ret, mr);
+        return 0;
+    }
+    return (uintptr_t)ret;
+}
+
+static void make_abs_jmp14(uint8_t *dst, uint64_t target, size_t total_len) {
+    dst[0] = 0xff; dst[1] = 0x25;
+    dst[2] = 0x00; dst[3] = 0x00; dst[4] = 0x00; dst[5] = 0x00;
+    put64(dst + 6, target);
+    for (size_t i = 14; i < total_len; i++) dst[i] = 0x90;
+}
+
+static int patch_fn(pid_t pid, uintptr_t addr, const uint8_t *expected, size_t len, uint64_t target, const char *name) {
+    uint8_t cur[32];
+    if (remote_read(pid, addr, cur, len)) {
+        dlog("FAIL read %s @%#lx\n", name, (unsigned long)addr);
+        return -1;
+    }
+    if (memcmp(cur, expected, len) != 0) {
+        dlog("SKIP/MISMATCH %s @%#lx (already hooked or wrong FW)\n", name, (unsigned long)addr);
+        return -2;
+    }
+    uint8_t jmp[32];
+    make_abs_jmp14(jmp, target, len);
+    uintptr_t page = addr & ~(uintptr_t)0x3fff;
+    size_t mlen = ((addr & 0x3fff) + len > 0x4000) ? 0x8000 : 0x4000;
+    int mr = kernel_mprotect(pid, (intptr_t)page, mlen, PROT_READ | PROT_WRITE | PROT_EXEC);
+    if (mr) {
+        dlog("FAIL mprotect %s @%#lx rc=%d\n", name, (unsigned long)page, mr);
+        return -1;
+    }
+    int wr = remote_write_d(pid, addr, jmp, len);
+    kernel_mprotect(pid, (intptr_t)page, mlen, PROT_READ | PROT_EXEC);
+    if (wr) {
+        dlog("FAIL write %s @%#lx\n", name, (unsigned long)addr);
+        return -1;
+    }
+    dlog("hooked %s @%#lx -> %#lx\n", name, (unsigned long)addr, (unsigned long)target);
+    return 0;
+}
+
+static int read_token_config(char *tok_out, size_t tok_cap, char *type_out, size_t type_cap, uint32_t *raw_mode_out) {
+    FILE *f = fopen(TOKEN_PATH, "rb");
+    if (!f) {
+        dlog("missing %s\n", TOKEN_PATH);
+        return -1;
+    }
+    char buf[512];
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    buf[n] = '\0';
+    while (n > 0 && (buf[n - 1] == '\r' || buf[n - 1] == '\n' || buf[n - 1] == ' ' || buf[n - 1] == '\t'))
+        buf[--n] = '\0';
+
+    /* Optional mode.txt (default: raw) */
+    int want_raw = 1;
+    FILE *mf = fopen(MODE_PATH, "rb");
+    if (mf) {
+        char mb[32];
+        size_t mn = fread(mb, 1, sizeof(mb) - 1, mf);
+        fclose(mf);
+        mb[mn] = '\0';
+        if (strncasecmp(mb, "bearer", 6) == 0) want_raw = 0;
+        else if (strncasecmp(mb, "raw", 3) == 0) want_raw = 1;
+    }
+
+    const char *p = buf;
+    if (strncasecmp(p, "Bearer ", 7) == 0) {
+        p += 7;
+        want_raw = 0;
+    } else if (strncasecmp(p, "raw ", 4) == 0) {
+        p += 4;
+        want_raw = 1;
+    }
+
+    if (*p == '\0' || strlen(p) >= tok_cap) {
+        dlog("invalid token length\n");
+        return -1;
+    }
+    strncpy(tok_out, p, tok_cap - 1);
+    tok_out[tok_cap - 1] = '\0';
+    if (want_raw) {
+        type_out[0] = '\0';
+        *raw_mode_out = 1;
+    } else {
+        strncpy(type_out, "Bearer", type_cap - 1);
+        type_out[type_cap - 1] = '\0';
+        *raw_mode_out = 0;
+    }
+    return 0;
+}
+
+int main(void) {
+    mkdir(DATA_DIR, 0700);
+    chmod(DATA_DIR, 0700);
+
+    /* Replace any previous ps5-discord-ng instance cleanly */
+    FILE *pf = fopen(PID_PATH, "rb");
+    if (pf) {
+        int old_pid = 0;
+        if (fscanf(pf, "%d", &old_pid) == 1 && old_pid > 1 && old_pid != (int)getpid()) {
+            kill((pid_t)old_pid, SIGKILL);
+            usleep(150000);
+        }
+        fclose(pf);
+    }
+    pf = fopen(PID_PATH, "wb");
+    if (pf) { fprintf(pf, "%d\n", (int)getpid()); fclose(pf); }
+
+    g_log = fopen(LOG_PATH, "wb");
+    dlog("ps5-discord-ng starting...\n");
+
+    if (libressl_init() != 0) {
+        dlog("abort: failed to load libSceLibreSsl3.sprx: %s\n", g_ssl_err);
+        if (g_log) fclose(g_log);
+        return 1;
+    }
+
+    struct vault_creds creds;
+    vault_zero(&creds);
+
+    int force_reauth = (access(REAUTH_PATH, F_OK) == 0);
+    if (force_reauth) unlink(REAUTH_PATH);
+
+    /* 1. Try encrypted vault, 2. Migrate legacy plaintext token.txt, 3. Launch one-shot QR setup page */
+    if (!force_reauth && vault_load(&creds) == 0) {
+        dlog("loaded encrypted vault (user='%s', raw_mode=%u)\n", creds.username, creds.raw_mode);
+    } else if (!force_reauth && read_token_config(creds.token, sizeof(creds.token), (char[32]){0}, 32, &creds.raw_mode) == 0) {
+        snprintf(creds.username, sizeof(creds.username), "migrated");
+        if (vault_save(&creds) == 0) {
+            unlink(TOKEN_PATH);
+            unlink(MODE_PATH);
+            dlog("migrated plaintext token.txt -> encrypted vault.bin (removed plaintext)\n");
+        }
+    } else {
+        dlog("no saved vault — starting one-shot setup page on port %d\n", SETUP_HTTP_PORT);
+        if (setup_http_run(&creds) != 0) {
+            dlog("abort: setup failed\n");
+            if (g_log) fclose(g_log);
+            return 1;
+        }
+        dlog("setup complete (user='%s', raw_mode=%u)\n", creds.username, creds.raw_mode);
+    }
+
+    char token[256] = {0}, tok_type[32] = {0};
+    uint32_t raw_mode = creds.raw_mode;
+    snprintf(token, sizeof(token), "%s", creds.token);
+    if (!raw_mode) snprintf(tok_type, sizeof(tok_type), "Bearer");
+    vault_zero(&creds);
+    dlog("using token (%zu chars), type='%s', raw_mode=%u\n", strlen(token), tok_type, raw_mode);
+
+    pid_t shell_pid = find_pid("SceShellUI");
+    pid_t party_pid = find_pid("ScePartyDaemon");
+    dlog("pids: SceShellUI=%d ScePartyDaemon=%d\n", shell_pid, party_pid);
+    if (shell_pid < 0 || party_pid < 0) {
+        dlog("abort: missing target process\n");
+        if (g_log) fclose(g_log);
+        return 2;
+    }
+
+    uintptr_t da_base = 0, mono_base = 0, sh_cave = 0;
+    uintptr_t pd_base = 0, pd_cave = 0;
+
+    /* ---- 1. Install into SceShellUI ---- */
+    if (sys_ptrace(PT_ATTACH, shell_pid, 0, 0) || waitpid(shell_pid, 0, 0) == -1) {
+        dlog("FAIL attach SceShellUI\n");
+        goto done;
+    }
+    {
+        uint32_t h_da = 0, h_mono = 0;
+        if (kernel_dynlib_handle(shell_pid, "Sce.Vsh.DiscordAccessor.dll.sprx", &h_da) ||
+            kernel_dynlib_handle(shell_pid, "libmonosgen-2.0.sprx", &h_mono)) {
+            dlog("FAIL dynlib handle in SceShellUI\n");
+            sys_ptrace(PT_DETACH, shell_pid, 0, 0);
+            goto done;
+        }
+        da_base = kernel_dynlib_mapbase_addr(shell_pid, h_da);
+        mono_base = kernel_dynlib_mapbase_addr(shell_pid, h_mono);
+        uintptr_t g = gadget_of(shell_pid);
+        dlog("SceShellUI: da=%#lx mono=%#lx gadget=%#lx\n",
+             (unsigned long)da_base, (unsigned long)mono_base, (unsigned long)g);
+        if (!da_base || !mono_base || !g) {
+            sys_ptrace(PT_DETACH, shell_pid, 0, 0);
+            goto done;
+        }
+        sh_cave = remote_mmap_rwx(shell_pid, g, SH_CAVE_SIZE);
+        if (!sh_cave) {
+            sys_ptrace(PT_DETACH, shell_pid, 0, 0);
+            goto done;
+        }
+        dlog("SceShellUI RWX cave @%#lx\n", (unsigned long)sh_cave);
+
+        uint8_t *img = calloc(1, SH_CAVE_SIZE);
+        memcpy(img, shellui_cave_bin, sizeof(shellui_cave_bin));
+
+        /* Trampoline 1: GetAvailabilityInfo (0x12940..0x12954) */
+        uint8_t *t1 = img + TRAMP_GET_AVAIL_OFF;
+        const uint8_t t1_head[7] = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53};
+        memcpy(t1, t1_head, 7); t1 += 7;
+        *t1++ = 0x48; *t1++ = 0xb8; put64(t1, da_base + OFF_DA_AVAIL_FLAG); t1 += 8;
+        *t1++ = 0x80; *t1++ = 0x38; *t1++ = 0x00;
+        const uint8_t t1_mid[6] = {0x49,0x89,0xf6,0x48,0x89,0xfb};
+        memcpy(t1, t1_mid, 6); t1 += 6;
+        make_abs_jmp14(t1, da_base + OFF_DA_GET_AVAIL + 20, 14);
+
+        /* Trampoline 2: sceMsgSendTextMessageDiscord (0x55f00..0x55f10) */
+        const uint8_t orig_send[16] = {0x55,0x48,0x8b,0xec,0x48,0x83,0xec,0x10,0x48,0x89,0x7d,0xf8,0x48,0x89,0x75,0xf0};
+        uint8_t *t2 = img + TRAMP_SEND_TEXT_OFF;
+        memcpy(t2, orig_send, 16);
+        make_abs_jmp14(t2 + 16, da_base + OFF_DA_SEND_TEXT + 16, 14);
+
+        /* Populate shellui_ctx at offset 0 (DSCNGSH2 — no gateway frame log) */
+        memcpy(img + 0x00, "DSCNGSH2", 8);
+        put64(img + 0x08, da_base);
+        put64(img + 0x10, mono_base + OFF_MONO_DOMAIN_GET);
+        put64(img + 0x18, mono_base + OFF_MONO_STRING_NEW);
+        put64(img + 0x20, mono_base + OFF_MONO_WBARRIER);
+        put64(img + 0x28, sh_cave + TRAMP_GET_AVAIL_OFF);
+        put64(img + 0x30, sh_cave + TRAMP_SEND_TEXT_OFF);
+        put64(img + 0x38, da_base + OFF_DA_ON_NP_STATE);
+        put32(img + 0x78, raw_mode);
+        memcpy(img + 0x80, token, strlen(token) + 1);
+        memcpy(img + 0x180, tok_type, strlen(tok_type) + 1);
+
+        if (remote_write_d(shell_pid, sh_cave, img, SH_CAVE_SIZE)) {
+            dlog("FAIL write SceShellUI cave\n");
+            free(img);
+            sys_ptrace(PT_DETACH, shell_pid, 0, 0);
+            goto done;
+        }
+        free(img);
+
+        const uint8_t o_signin[14] = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x28,0x4c};
+        const uint8_t o_chk[14]    = {0x55,0x48,0x89,0xe5,0x53,0x48,0x83,0xec,0x68,0x48,0x89,0x7d,0xe8,0x48};
+        const uint8_t o_geta[20]   = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x80,0x3d,0xc5,0x62,0x10,0x00,0x00,0x49,0x89,0xf6,0x48,0x89,0xfb};
+        const uint8_t o_tok[14]    = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x28,0x4c};
+        const uint8_t o_link[14]   = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x48,0x83,0xec,0x70,0x4c,0x8b,0x35};
+        const uint8_t o_csus[15]   = {0x55,0x48,0x89,0xe5,0x48,0x83,0xec,0x40,0x80,0x3d,0x10,0x8a,0x10,0x00,0x00};
+
+        patch_fn(shell_pid, da_base + OFF_DA_IS_SIGNIN,   o_signin,  14, sh_cave + SH_SYM_HOOK_IS_SIGNIN,   "da_is_signin");
+        patch_fn(shell_pid, da_base + OFF_DA_CHECK_AVAIL, o_chk,     14, sh_cave + SH_SYM_HOOK_CHECK_AVAIL, "da_check_avail");
+        patch_fn(shell_pid, da_base + OFF_DA_GET_AVAIL,   o_geta,    20, sh_cave + SH_SYM_HOOK_GET_AVAIL,   "da_get_avail");
+        patch_fn(shell_pid, da_base + OFF_DA_GET_TOKEN,   o_tok,     14, sh_cave + SH_SYM_HOOK_GET_TOKEN,   "da_get_token");
+        patch_fn(shell_pid, da_base + OFF_DA_SEND_TEXT,   orig_send, 16, sh_cave + SH_SYM_HOOK_SEND_TEXT,   "da_send_text");
+        patch_fn(shell_pid, da_base + OFF_DA_GET_LINK_ST, o_link,    14, sh_cave + SH_SYM_HOOK_KEEP_ALIVE,  "da_get_link_st");
+        patch_fn(shell_pid, da_base + OFF_DA_GET_CSUS_ST, o_csus,    15, sh_cave + SH_SYM_HOOK_KEEP_ALIVE,  "da_get_csus_st");
+    }
+    sys_ptrace(PT_DETACH, shell_pid, 0, 0);
+    dlog("SceShellUI detached OK\n");
+
+    /* ---- 2. Install into ScePartyDaemon ---- */
+    if (sys_ptrace(PT_ATTACH, party_pid, 0, 0) || waitpid(party_pid, 0, 0) == -1) {
+        dlog("FAIL attach ScePartyDaemon\n");
+        goto done;
+    }
+    {
+        pd_base = kernel_dynlib_mapbase_addr(party_pid, 0);
+        uintptr_t g = gadget_of(party_pid);
+        dlog("ScePartyDaemon: eboot=%#lx gadget=%#lx\n", (unsigned long)pd_base, (unsigned long)g);
+        if (!pd_base || !g) {
+            sys_ptrace(PT_DETACH, party_pid, 0, 0);
+            goto done;
+        }
+        pd_cave = remote_mmap_rwx(party_pid, g, PD_CAVE_SIZE);
+        if (!pd_cave) {
+            sys_ptrace(PT_DETACH, party_pid, 0, 0);
+            goto done;
+        }
+        dlog("ScePartyDaemon RWX cave @%#lx\n", (unsigned long)pd_cave);
+
+        uint8_t *img = calloc(1, PD_CAVE_SIZE);
+        memcpy(img, party_cave_bin, sizeof(party_cave_bin));
+
+        /* Trampoline: GetUserContext (0x21a0b0..0x21a0c2) */
+        uint8_t *tu = img + TRAMP_USERCTX_OFF;
+        const uint8_t tu_head[11] = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x48,0x83,0xec,0x20};
+        memcpy(tu, tu_head, 11); tu += 11;
+        *tu++ = 0x49; *tu++ = 0xbe; put64(tu, pd_base + OFF_PD_CANARY_PTR); tu += 8;
+        *tu++ = 0x4d; *tu++ = 0x8b; *tu++ = 0x36;
+        make_abs_jmp14(tu, pd_base + OFF_PD_GET_USERCTX + 18, 14);
+
+        memcpy(img + 0x00, "DSCNGPD1", 8);
+        put64(img + 0x08, pd_base);
+        put64(img + 0x10, pd_base + OFF_PD_ON_CSUS);
+        put64(img + 0x18, pd_base + OFF_PD_STR_ASSIGN);
+        put64(img + 0x20, pd_base + OFF_PD_GET_SEC);
+        put64(img + 0x28, pd_cave + TRAMP_USERCTX_OFF);
+        memcpy(img + 0x50, token, strlen(token) + 1);
+        memcpy(img + 0x150, tok_type, strlen(tok_type) + 1);
+
+        if (remote_write_d(party_pid, pd_cave, img, PD_CAVE_SIZE)) {
+            dlog("FAIL write ScePartyDaemon cave\n");
+            free(img);
+            sys_ptrace(PT_DETACH, party_pid, 0, 0);
+            goto done;
+        }
+        free(img);
+
+        const uint8_t o_join[14] = {0x55,0x48,0x89,0xe5,0x53,0x50,0x83,0x7f,0x18,0x00,0x74,0x14,0x48,0x8d};
+        const uint8_t o_uctx[18] = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x48,0x83,0xec,0x20,0x4c,0x8b,0x35,0xd6,0x86,0x94,0x00};
+        const uint8_t o_tjob[14] = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x41,0x54,0x53,0x48,0x83,0xec};
+
+        patch_fn(party_pid, pd_base + OFF_PD_JOIN_START,  o_join, 14, pd_cave + PD_SYM_HOOK_JOIN_START,   "pd_join_start");
+        patch_fn(party_pid, pd_base + OFF_PD_GET_USERCTX, o_uctx, 18, pd_cave + PD_SYM_HOOK_GET_USER_CTX, "pd_get_user_ctx");
+        patch_fn(party_pid, pd_base + OFF_PD_TOKEN_JOB,   o_tjob, 14, pd_cave + PD_SYM_HOOK_TOKEN_JOB_RUN,"pd_token_job");
+    }
+    sys_ptrace(PT_DETACH, party_pid, 0, 0);
+    dlog("ScePartyDaemon detached OK\n");
+    memset(token, 0, sizeof(token));
+
+    /* Write state file for PC status reader */
+    FILE *sf = fopen(STATE_PATH, "wb");
+    if (sf) {
+        fprintf(sf, "shell_pid=%d\nparty_pid=%d\nda_base=0x%lx\nmono_base=0x%lx\nsh_cave=0x%lx\npd_base=0x%lx\npd_cave=0x%lx\n",
+                shell_pid, party_pid, (unsigned long)da_base, (unsigned long)mono_base,
+                (unsigned long)sh_cave, (unsigned long)pd_base, (unsigned long)pd_cave);
+        fclose(sf);
+    }
+    dlog("DONE — entering resident DAVE watcher for SceDiscordDaemon/libdiscord.sprx\n");
+
+    /* Resident watcher: whenever SceDiscordDaemon loads libdiscord.sprx, patch
+     * max_dave_protocol_version (+0xd6997: mov esi, [rbx+0x1d8] -> mov esi, 1; nop)
+     * so Discord voice connects with DAVE E2EE (avoids close 4017). */
+    const uint8_t dave_orig[6]  = {0x8b, 0xb3, 0xd8, 0x01, 0x00, 0x00};
+    const uint8_t dave_patch[6] = {0xbe, 0x01, 0x00, 0x00, 0x00, 0x90};
+    uintptr_t last_ld_base = 0;
+
+    for (;;) {
+        pid_t dd_pid = find_pid("SceDiscordDaemon");
+        if (dd_pid > 0) {
+            uint32_t h_ld = 0;
+            if (kernel_dynlib_handle(dd_pid, "libdiscord.sprx", &h_ld) == 0) {
+                uintptr_t ld_base = kernel_dynlib_mapbase_addr(dd_pid, h_ld);
+                if (ld_base && ld_base != last_ld_base) {
+                    uintptr_t target = ld_base + 0xd6997u;
+                    uint8_t cur[6] = {0};
+                    if (remote_read(dd_pid, target, cur, 6) == 0) {
+                        if (memcmp(cur, dave_patch, 6) == 0) {
+                            last_ld_base = ld_base;
+                        } else if (memcmp(cur, dave_orig, 6) == 0) {
+                            if (!sys_ptrace(PT_ATTACH, dd_pid, 0, 0) && waitpid(dd_pid, 0, 0) != -1) {
+                                uintptr_t page = target & ~(uintptr_t)0x3fff;
+                                if (kernel_mprotect(dd_pid, (intptr_t)page, 0x4000, PROT_READ | PROT_WRITE | PROT_EXEC) == 0) {
+                                    int wr = remote_write_d(dd_pid, target, dave_patch, 6);
+                                    kernel_mprotect(dd_pid, (intptr_t)page, 0x4000, PROT_READ | PROT_EXEC);
+                                    if (wr == 0) {
+                                        dlog("DAVE patched libdiscord.sprx @%#lx (+0xd6997)\n", (unsigned long)ld_base);
+                                        last_ld_base = ld_base;
+                                    }
+                                }
+                                sys_ptrace(PT_DETACH, dd_pid, 0, 0);
+                            }
+                        }
+                    }
+                }
+            } else {
+                last_ld_base = 0; /* unloaded between calls */
+            }
+        }
+        usleep(150000);
+    }
+
+done:
+    if (g_log) fclose(g_log);
+    return 0;
+}
