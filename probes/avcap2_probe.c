@@ -158,30 +158,34 @@ static int run_probe_attempt(const char *label, int is_1360) {
     /* QueryVideoEncoderMemorySize (0x90-byte query block, 1280x720 @ 30fps) */
     uint8_t q[0x90];
     memset(q, 0, sizeof(q));
-    put64(q + 0x00, 0x28);
-    put64(q + 0x08, 0x200000000ULL);
-    put32(q + 0x10, 3); /* 1280x720 */
-    put32(q + 0x14, 0); /* 30 fps */
-    put64(q + 0x28, 0x58);
-    put64(q + 0x30, 0x18);
-    put64(q + 0x48, 0x10);
-    q[0x50] = 1;
-    put32(q + 0x54, 9);
-    put64(q + 0x58, 0x18);
-    q[0x60] = 1;
-    put32(q + 0x64, 0xdc);
+    put64(q + 0x00, 0x90);
+    put64(q + 0x08, 0x28);
+    put64(q + 0x10, 0x200000000ULL);
+    put32(q + 0x18, 3); /* 1280x720 */
+    put32(q + 0x1c, 0); /* 30 fps */
+    put64(q + 0x30, 0x58);
+    put64(q + 0x38, 0x18);
+    put64(q + 0x50, 0x10);
+    q[0x58] = 1;
+    put32(q + 0x5c, 9);
+    put64(q + 0x60, 0x18);
+    q[0x68] = 1;
+    put32(q + 0x6c, 0xdc);
 
     uint64_t enc_sz = 0, enc_align = 0;
     rc = g_av.QueryVideoEncoderMemorySize(q, &enc_sz, &enc_align);
     plog("QueryVideoEncoderMemorySize -> %#x (size=%#lx align=%#lx)\n",
          rc, (unsigned long)enc_sz, (unsigned long)enc_align);
 
-    uint8_t enc_mem_a[0x40] = {0}, enc_mem_b[0x40] = {0};
+    uint8_t enc_mem[0x50];
+    memset(enc_mem, 0, sizeof(enc_mem));
     int have_enc_mem = 0;
     if (rc >= 0 && enc_sz > 0) {
-        rc = g_av.AllocateVideoEncoderMemory(enc_sz, enc_align, enc_mem_a, enc_mem_b);
-        plog("AllocateVideoEncoderMemory -> %#x (a0=%#lx a1=%#lx)\n",
-             rc, (unsigned long)get64(enc_mem_a), (unsigned long)get64(enc_mem_a + 8));
+        put64(enc_mem + 0x00, 0x50);
+        put32(enc_mem + 0x08, 1); /* mode = 1 (direct memory) */
+        rc = g_av.AllocateVideoEncoderMemory(enc_sz, enc_align, enc_mem + 0x10, enc_mem + 0x30);
+        plog("AllocateVideoEncoderMemory -> %#x (a=%#lx b=%#lx)\n",
+             rc, (unsigned long)get64(enc_mem + 0x10), (unsigned long)get64(enc_mem + 0x30));
         if (rc >= 0) have_enc_mem = 1;
     }
 
@@ -221,10 +225,9 @@ static int run_probe_attempt(const char *label, int is_1360) {
     blk[0x108] = 0;
     put32(blk + 0x10c, per_frame >> 3);
 
-    /* Encoder memory block (+0x198 on 13.20, +0x1a0 on 13.60) */
+    /* Encoder memory block (0x50 B at +0x198 on 13.20, +0x1a0 on 13.60) */
     if (have_enc_mem) {
-        memcpy(blk + 0x198 + delta, enc_mem_a, 0x20);
-        memcpy(blk + 0x1b8 + delta, enc_mem_b, 0x30);
+        memcpy(blk + 0x198 + delta, enc_mem, 0x50);
     }
     put64(blk + 0x1e8 + delta, 8);
     put32(blk + 0x2a0 + delta, vout_mode);
@@ -232,66 +235,61 @@ static int run_probe_attempt(const char *label, int is_1360) {
     blk[0x2b4 + delta] = 1;
 
     uint64_t vh = 0;
-    rc = g_av.OpenVideo(&vh, blk, 0);
-    plog("sceAvcap2OpenVideo -> %#x (handle=%#lx)\n", rc, (unsigned long)vh);
-    if (rc < 0) {
-        if (have_enc_mem) g_av.FreeEncoderVideoMemory(enc_mem_a, enc_mem_b);
-        g_av.Terminate();
-        return rc;
-    }
+    int vrc = g_av.OpenVideo(&vh, blk, 0);
+    plog("sceAvcap2OpenVideo -> %#x (handle=%#lx)\n", vrc, (unsigned long)vh);
+    if (vrc >= 0) {
+        rc = g_av.Start(vh);
+        plog("sceAvcap2Start(video) -> %#x\n", rc);
 
-    rc = g_av.Start(vh);
-    plog("sceAvcap2Start(video) -> %#x\n", rc);
-
-    if (rc >= 0) {
-        FILE *vf = fopen(VIDEO_PATH, "wb");
-        /* Fetch SPS/PPS */
-        uint8_t nreq[0x28] = {0}, nout[0x1a8] = {0};
-        put64(nreq + 0x00, 0x28);
-        put64(nreq + 0x08, 0x200000000ULL);
-        put32(nreq + 0x10, 3); /* 720p */
-        put32(nreq + 0x14, 0); /* 30fps */
-        int nrc = g_av.GetNonVclNalUnitStream2(nreq, nout);
-        plog("GetNonVclNalUnitStream2 -> %#x\n", nrc);
-        if (nrc >= 0 && vf) {
-            /* Dump raw nout header bytes to log + write non-empty NALs */
-            plog("  nout[0..31]: %08x %08x %08x %08x %08x %08x %08x %08x\n",
-                 get32(nout), get32(nout+4), get32(nout+8), get32(nout+12),
-                 get32(nout+16), get32(nout+20), get32(nout+24), get32(nout+28));
-            fwrite(nout, 1, sizeof(nout), vf); /* raw dump for offline inspection */
-        }
-
-        const size_t vcap = 0x17e800;
-        uint8_t *vbuf = aligned_alloc(64, vcap);
-        if (vbuf) {
-            int ok_frames = 0;
-            for (int i = 0; i < 60; i++) {
-                uint8_t info[0x70] = {0};
-                if (i == 0) g_av.RequestKeyFrame(vh);
-                int n = g_av.ReadVideo(vh, vbuf, vcap, info, 1);
-                if (n < 0) {
-                    plog("  ReadVideo[%d] err=%#x\n", i, n);
-                    if (n != (int)0x8195000e) break;
-                    continue;
-                }
-                if (i < 5 || (i % 15) == 0) {
-                    plog("  frame[%d]: %d B, key=%u, cnt=%u, ts=%llu, head=%02x %02x %02x %02x %02x\n",
-                         i, n, get32(info + 0x14), get32(info + 0x18),
-                         (unsigned long long)get64(info + 0x00),
-                         vbuf[0], vbuf[1], vbuf[2], vbuf[3], vbuf[4]);
-                }
-                if (vf) fwrite(vbuf, 1, (size_t)n, vf);
-                ok_frames++;
+        if (rc >= 0) {
+            FILE *vf = fopen(VIDEO_PATH, "wb");
+            /* Fetch SPS/PPS */
+            uint8_t nreq[0x28] = {0}, nout[0x1a8] = {0};
+            put64(nreq + 0x00, 0x28);
+            put64(nreq + 0x08, 0x200000000ULL);
+            put32(nreq + 0x10, 3); /* 720p */
+            put32(nreq + 0x14, 0); /* 30fps */
+            int nrc = g_av.GetNonVclNalUnitStream2(nreq, nout);
+            plog("GetNonVclNalUnitStream2 -> %#x\n", nrc);
+            if (nrc >= 0 && vf) {
+                plog("  nout[0..31]: %08x %08x %08x %08x %08x %08x %08x %08x\n",
+                     get32(nout), get32(nout+4), get32(nout+8), get32(nout+12),
+                     get32(nout+16), get32(nout+20), get32(nout+24), get32(nout+28));
+                fwrite(nout, 1, sizeof(nout), vf);
             }
-            plog("Video dump complete: %d frames -> %s\n", ok_frames, VIDEO_PATH);
-            free(vbuf);
-        }
-        if (vf) fclose(vf);
-        g_av.Stop(vh);
-    }
-    g_av.Close(vh);
 
-    /* Audio capture test (0x38-byte params block) */
+            const size_t vcap = 0x17e800;
+            uint8_t *vbuf = aligned_alloc(64, vcap);
+            if (vbuf) {
+                int ok_frames = 0;
+                for (int i = 0; i < 60; i++) {
+                    uint8_t info[0x70] = {0};
+                    if (i == 0) g_av.RequestKeyFrame(vh);
+                    int n = g_av.ReadVideo(vh, vbuf, vcap, info, 1);
+                    if (n < 0) {
+                        plog("  ReadVideo[%d] err=%#x\n", i, n);
+                        if (n != (int)0x8195000e) break;
+                        continue;
+                    }
+                    if (i < 5 || (i % 15) == 0) {
+                        plog("  frame[%d]: %d B, key=%u, cnt=%u, ts=%llu, head=%02x %02x %02x %02x %02x\n",
+                             i, n, get32(info + 0x14), get32(info + 0x18),
+                             (unsigned long long)get64(info + 0x00),
+                             vbuf[0], vbuf[1], vbuf[2], vbuf[3], vbuf[4]);
+                    }
+                    if (vf) fwrite(vbuf, 1, (size_t)n, vf);
+                    ok_frames++;
+                }
+                plog("Video dump complete: %d frames -> %s\n", ok_frames, VIDEO_PATH);
+                free(vbuf);
+            }
+            if (vf) fclose(vf);
+            g_av.Stop(vh);
+        }
+        g_av.Close(vh);
+    }
+
+    /* Audio capture test (0x38-byte params block) — runs even if video open failed */
     uint8_t ap[0x38] = {0};
     put64(ap + 0x00, 0x38);
     put64(ap + 0x08, 0x18);
@@ -326,9 +324,9 @@ static int run_probe_attempt(const char *label, int is_1360) {
         g_av.Close(ah);
     }
 
-    if (have_enc_mem) g_av.FreeEncoderVideoMemory(enc_mem_a, enc_mem_b);
+    if (have_enc_mem) g_av.FreeEncoderVideoMemory(enc_mem + 0x10, enc_mem + 0x30);
     g_av.Terminate();
-    return 0;
+    return (vrc < 0) ? vrc : 0;
 }
 
 int main(void) {
