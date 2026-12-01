@@ -5,6 +5,7 @@
 #include <stddef.h>
 
 typedef void (*fn_on_csus_resp)(void *req, uint64_t req_id, int32_t err, uint8_t restricted);
+typedef void (*fn_on_csus_resp_ptr)(void *req, uint64_t req_id, int32_t err, const void *restricted_struct);
 typedef void *(*fn_str_assign_heap)(void *str_obj, uint64_t len, const char *src);
 typedef uint64_t (*fn_get_cur_sec)(void);
 typedef int32_t (*fn_get_user_ctx_orig)(void *core, uint32_t user_id, uint64_t *out);
@@ -12,17 +13,17 @@ typedef int32_t (*fn_get_user_ctx_orig)(void *core, uint32_t user_id, uint64_t *
 struct party_ctx {
     uint64_t magic;                 /* 0x00: "DSCNGPD1" */
     uint64_t pd_base;               /* 0x08: PartyDaemon eboot base */
-    uint64_t fn_on_csus_resp;       /* 0x10: pd_base + 0x216710 */
+    uint64_t fn_on_csus_resp;       /* 0x10: pd_base + 0x216710 (13.20) / 0x216a80 (13.60) */
     uint64_t fn_str_assign_heap;    /* 0x18: pd_base + 0x2220 */
-    uint64_t fn_get_cur_sec;        /* 0x20: pd_base + 0x20ea30 */
-    uint64_t orig_get_user_ctx;     /* 0x28: trampoline to 0x21a0b0 */
+    uint64_t fn_get_cur_sec;        /* 0x20: pd_base + 0x20ea30 (13.20) / 0x20ebb0 (13.60) */
+    uint64_t orig_get_user_ctx;     /* 0x28: trampoline to GetUserContext */
 
     /* Diagnostics / counters */
     uint64_t cnt_join_start;        /* 0x30 */
     uint64_t cnt_get_user_ctx;      /* 0x38 */
     uint64_t cnt_token_job;         /* 0x40 */
     uint32_t last_user_id;          /* 0x48 */
-    uint32_t _pad;                  /* 0x4c */
+    uint32_t csus_by_ptr;           /* 0x4c: 0=13.20 (u8 val), 1=13.60 (ptr to {u8 csus, u8 age}) */
 
     /* Token config (NUL-terminated ASCII) */
     char token[256];                /* 0x50 */
@@ -73,8 +74,15 @@ void hook_join_start(void *req) {
     *(uint64_t *)(p + 0x18) = 0x200000001ULL;
 
     uint64_t req_id = *(uint64_t *)(p + 0x10);
-    fn_on_csus_resp on_resp = (fn_on_csus_resp)g_ctx.fn_on_csus_resp;
-    on_resp(req, req_id, 0, 0);
+    if (g_ctx.csus_by_ptr) {
+        /* FW 13.60+: 4th arg (rcx) is a pointer to { uint8_t csus; uint8_t age_assurance; } */
+        uint8_t unrestricted[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+        fn_on_csus_resp_ptr on_resp = (fn_on_csus_resp_ptr)g_ctx.fn_on_csus_resp;
+        on_resp(req, req_id, 0, unrestricted);
+    } else {
+        fn_on_csus_resp on_resp = (fn_on_csus_resp)g_ctx.fn_on_csus_resp;
+        on_resp(req, req_id, 0, 0);
+    }
 }
 
 /* Hook 2: UserManager::GetUserContext (13.20 0x21a0b0)

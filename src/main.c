@@ -544,6 +544,7 @@ int main(void) {
         put64(img + 0x18, pd_base + fw->pd_str_assign);
         put64(img + 0x20, pd_base + fw->pd_get_sec);
         put64(img + 0x28, pd_cave + TRAMP_USERCTX_OFF);
+        put32(img + 0x4c, fw->csus_is_dword);
         memcpy(img + 0x50, token, strlen(token) + 1);
         memcpy(img + 0x150, tok_type, strlen(tok_type) + 1);
 
