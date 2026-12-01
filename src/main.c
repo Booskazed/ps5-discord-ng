@@ -45,28 +45,87 @@
 #define STATE_PATH "/data/discord_ng/state.txt"
 #define LOG_PATH   "/data/discord_ng/discord_ng.log"
 
-/* FW 13.20 offsets */
-#define OFF_DA_CHECK_AVAIL  0x7410u
-#define OFF_DA_GET_TOKEN    0xAB40u
-#define OFF_DA_ON_NP_STATE  0xF7B0u
-#define OFF_DA_GET_LINK_ST  0xFD50u
-#define OFF_DA_GET_CSUS_ST  0x101E0u
-#define OFF_DA_GET_AVAIL    0x12940u
-#define OFF_DA_IS_SIGNIN    0x15A80u
-#define OFF_DA_SEND_TEXT    0x55F00u
-#define OFF_DA_AVAIL_FLAG   0x118C13u
+/* Per-firmware verified offsets & prologue bytes */
+struct fw_profile {
+    const char *name;
+    uint32_t fw_hi; /* e.g. 0x1320 or 0x1360 */
+    uint32_t csus_is_dword;
 
-#define OFF_MONO_DOMAIN_GET 0x46520u
-#define OFF_MONO_STRING_NEW 0x1F000u
-#define OFF_MONO_WBARRIER   0xCED0u
+    /* Sce.Vsh.DiscordAccessor.dll.sprx */
+    uint32_t da_check_avail;
+    uint32_t da_get_token;
+    uint32_t da_on_np_state;
+    uint32_t da_get_link_st;
+    uint32_t da_get_csus_st;
+    uint32_t da_get_avail;
+    uint32_t da_avail_flag;
+    uint32_t da_is_signin;
+    uint32_t da_send_text;
+    uint8_t  o_geta[20];
+    uint8_t  o_csus[15];
 
-#define OFF_PD_TOKEN_JOB    0x212BD0u
-#define OFF_PD_JOIN_START   0x2163B0u
-#define OFF_PD_ON_CSUS      0x216710u
-#define OFF_PD_GET_USERCTX  0x21A0B0u
-#define OFF_PD_STR_ASSIGN   0x2220u
-#define OFF_PD_GET_SEC      0x20EA30u
-#define OFF_PD_CANARY_PTR   0xB62798u
+    /* libmonosgen-2.0.sprx */
+    uint32_t mono_domain_get;
+    uint32_t mono_string_new;
+    uint32_t mono_wbarrier;
+
+    /* ScePartyDaemon (NPXS40109/eboot.bin) */
+    uint32_t pd_token_job;
+    uint32_t pd_join_start;
+    uint32_t pd_on_csus;
+    uint32_t pd_get_userctx;
+    uint32_t pd_str_assign;
+    uint32_t pd_get_sec;
+    uint32_t pd_canary_ptr;
+    uint8_t  o_uctx[18];
+
+    /* libdiscord.sprx */
+    uint32_t ld_max_dave;
+};
+
+static const struct fw_profile FW_PROFILES[] = {
+    {
+        .name = "13.20", .fw_hi = 0x1320, .csus_is_dword = 0,
+        .da_check_avail = 0x7410u,  .da_get_token   = 0xAB40u,
+        .da_on_np_state = 0xF7B0u,  .da_get_link_st = 0xFD50u,
+        .da_get_csus_st = 0x101E0u, .da_get_avail   = 0x12940u,
+        .da_avail_flag  = 0x118C13u,.da_is_signin   = 0x15A80u,
+        .da_send_text   = 0x55F00u,
+        .o_geta = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x80,0x3d,0xc5,0x62,0x10,0x00,0x00,0x49,0x89,0xf6,0x48,0x89,0xfb},
+        .o_csus = {0x55,0x48,0x89,0xe5,0x48,0x83,0xec,0x40,0x80,0x3d,0x10,0x8a,0x10,0x00,0x00},
+        .mono_domain_get = 0x46520u, .mono_string_new = 0x1F000u, .mono_wbarrier = 0xCED0u,
+        .pd_token_job   = 0x212BD0u, .pd_join_start  = 0x2163B0u, .pd_on_csus    = 0x216710u,
+        .pd_get_userctx = 0x21A0B0u, .pd_str_assign  = 0x2220u,   .pd_get_sec    = 0x20EA30u,
+        .pd_canary_ptr  = 0xB62798u,
+        .o_uctx = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x48,0x83,0xec,0x20,0x4c,0x8b,0x35,0xd6,0x86,0x94,0x00},
+        .ld_max_dave = 0xD6997u,
+    },
+    {
+        .name = "13.60", .fw_hi = 0x1360, .csus_is_dword = 1,
+        .da_check_avail = 0x7660u,  .da_get_token   = 0xADD0u,
+        .da_on_np_state = 0xFA40u,  .da_get_link_st = 0xFFE0u,
+        .da_get_csus_st = 0x10470u, .da_get_avail   = 0x12C10u,
+        .da_avail_flag  = 0x118C19u,.da_is_signin   = 0x15DE0u,
+        .da_send_text   = 0x56B50u,
+        .o_geta = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x80,0x3d,0xfb,0x5f,0x10,0x00,0x00,0x49,0x89,0xf6,0x48,0x89,0xfb},
+        .o_csus = {0x55,0x48,0x89,0xe5,0x48,0x83,0xec,0x40,0x80,0x3d,0x85,0x87,0x10,0x00,0x00},
+        .mono_domain_get = 0x46520u, .mono_string_new = 0x1F000u, .mono_wbarrier = 0xCED0u,
+        .pd_token_job   = 0x212F20u, .pd_join_start  = 0x216720u, .pd_on_csus    = 0x216A80u,
+        .pd_get_userctx = 0x21A3A0u, .pd_str_assign  = 0x2220u,   .pd_get_sec    = 0x20EBB0u,
+        .pd_canary_ptr  = 0xB62798u,
+        .o_uctx = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x48,0x83,0xec,0x20,0x4c,0x8b,0x35,0xe6,0x83,0x94,0x00},
+        .ld_max_dave = 0xD6997u,
+    },
+};
+
+static const struct fw_profile *select_fw_profile(void) {
+    uint32_t raw = kernel_get_fw_version();
+    uint32_t hi = (raw >> 16) & 0xffffu;
+    for (size_t i = 0; i < sizeof(FW_PROFILES) / sizeof(FW_PROFILES[0]); i++) {
+        if (FW_PROFILES[i].fw_hi == hi) return &FW_PROFILES[i];
+    }
+    return NULL;
+}
 
 #define SH_CAVE_SIZE 0x1000u
 #define PD_CAVE_SIZE 0x1000u
@@ -303,6 +362,14 @@ int main(void) {
     g_log = fopen(LOG_PATH, "wb");
     dlog("ps5-discord-ng starting...\n");
 
+    const struct fw_profile *fw = select_fw_profile();
+    if (!fw) {
+        dlog("abort: unsupported firmware %#x (supported: 13.20, 13.60)\n", kernel_get_fw_version());
+        if (g_log) fclose(g_log);
+        return 1;
+    }
+    dlog("detected FW %s (csus_is_dword=%u)\n", fw->name, fw->csus_is_dword);
+
     if (libressl_init() != 0) {
         dlog("abort: failed to load libSceLibreSsl3.sprx: %s\n", g_ssl_err);
         if (g_log) fclose(g_log);
@@ -386,32 +453,33 @@ int main(void) {
         uint8_t *img = calloc(1, SH_CAVE_SIZE);
         memcpy(img, shellui_cave_bin, sizeof(shellui_cave_bin));
 
-        /* Trampoline 1: GetAvailabilityInfo (0x12940..0x12954) */
+        /* Trampoline 1: GetAvailabilityInfo (first 20 bytes) */
         uint8_t *t1 = img + TRAMP_GET_AVAIL_OFF;
         const uint8_t t1_head[7] = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53};
         memcpy(t1, t1_head, 7); t1 += 7;
-        *t1++ = 0x48; *t1++ = 0xb8; put64(t1, da_base + OFF_DA_AVAIL_FLAG); t1 += 8;
+        *t1++ = 0x48; *t1++ = 0xb8; put64(t1, da_base + fw->da_avail_flag); t1 += 8;
         *t1++ = 0x80; *t1++ = 0x38; *t1++ = 0x00;
         const uint8_t t1_mid[6] = {0x49,0x89,0xf6,0x48,0x89,0xfb};
         memcpy(t1, t1_mid, 6); t1 += 6;
-        make_abs_jmp14(t1, da_base + OFF_DA_GET_AVAIL + 20, 14);
+        make_abs_jmp14(t1, da_base + fw->da_get_avail + 20, 14);
 
-        /* Trampoline 2: sceMsgSendTextMessageDiscord (0x55f00..0x55f10) */
+        /* Trampoline 2: sceMsgSendTextMessageDiscord (first 16 bytes) */
         const uint8_t orig_send[16] = {0x55,0x48,0x8b,0xec,0x48,0x83,0xec,0x10,0x48,0x89,0x7d,0xf8,0x48,0x89,0x75,0xf0};
         uint8_t *t2 = img + TRAMP_SEND_TEXT_OFF;
         memcpy(t2, orig_send, 16);
-        make_abs_jmp14(t2 + 16, da_base + OFF_DA_SEND_TEXT + 16, 14);
+        make_abs_jmp14(t2 + 16, da_base + fw->da_send_text + 16, 14);
 
         /* Populate shellui_ctx at offset 0 (DSCNGSH2 — no gateway frame log) */
         memcpy(img + 0x00, "DSCNGSH2", 8);
         put64(img + 0x08, da_base);
-        put64(img + 0x10, mono_base + OFF_MONO_DOMAIN_GET);
-        put64(img + 0x18, mono_base + OFF_MONO_STRING_NEW);
-        put64(img + 0x20, mono_base + OFF_MONO_WBARRIER);
+        put64(img + 0x10, mono_base + fw->mono_domain_get);
+        put64(img + 0x18, mono_base + fw->mono_string_new);
+        put64(img + 0x20, mono_base + fw->mono_wbarrier);
         put64(img + 0x28, sh_cave + TRAMP_GET_AVAIL_OFF);
         put64(img + 0x30, sh_cave + TRAMP_SEND_TEXT_OFF);
-        put64(img + 0x38, da_base + OFF_DA_ON_NP_STATE);
+        put64(img + 0x38, da_base + fw->da_on_np_state);
         put32(img + 0x78, raw_mode);
+        put32(img + 0x7c, fw->csus_is_dword);
         memcpy(img + 0x80, token, strlen(token) + 1);
         memcpy(img + 0x180, tok_type, strlen(tok_type) + 1);
 
@@ -425,18 +493,16 @@ int main(void) {
 
         const uint8_t o_signin[14] = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x28,0x4c};
         const uint8_t o_chk[14]    = {0x55,0x48,0x89,0xe5,0x53,0x48,0x83,0xec,0x68,0x48,0x89,0x7d,0xe8,0x48};
-        const uint8_t o_geta[20]   = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x80,0x3d,0xc5,0x62,0x10,0x00,0x00,0x49,0x89,0xf6,0x48,0x89,0xfb};
         const uint8_t o_tok[14]    = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x28,0x4c};
         const uint8_t o_link[14]   = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x48,0x83,0xec,0x70,0x4c,0x8b,0x35};
-        const uint8_t o_csus[15]   = {0x55,0x48,0x89,0xe5,0x48,0x83,0xec,0x40,0x80,0x3d,0x10,0x8a,0x10,0x00,0x00};
 
-        patch_fn(shell_pid, da_base + OFF_DA_IS_SIGNIN,   o_signin,  14, sh_cave + SH_SYM_HOOK_IS_SIGNIN,   "da_is_signin");
-        patch_fn(shell_pid, da_base + OFF_DA_CHECK_AVAIL, o_chk,     14, sh_cave + SH_SYM_HOOK_CHECK_AVAIL, "da_check_avail");
-        patch_fn(shell_pid, da_base + OFF_DA_GET_AVAIL,   o_geta,    20, sh_cave + SH_SYM_HOOK_GET_AVAIL,   "da_get_avail");
-        patch_fn(shell_pid, da_base + OFF_DA_GET_TOKEN,   o_tok,     14, sh_cave + SH_SYM_HOOK_GET_TOKEN,   "da_get_token");
-        patch_fn(shell_pid, da_base + OFF_DA_SEND_TEXT,   orig_send, 16, sh_cave + SH_SYM_HOOK_SEND_TEXT,   "da_send_text");
-        patch_fn(shell_pid, da_base + OFF_DA_GET_LINK_ST, o_link,    14, sh_cave + SH_SYM_HOOK_KEEP_ALIVE,  "da_get_link_st");
-        patch_fn(shell_pid, da_base + OFF_DA_GET_CSUS_ST, o_csus,    15, sh_cave + SH_SYM_HOOK_KEEP_ALIVE,  "da_get_csus_st");
+        patch_fn(shell_pid, da_base + fw->da_is_signin,   o_signin,   14, sh_cave + SH_SYM_HOOK_IS_SIGNIN,   "da_is_signin");
+        patch_fn(shell_pid, da_base + fw->da_check_avail, o_chk,      14, sh_cave + SH_SYM_HOOK_CHECK_AVAIL, "da_check_avail");
+        patch_fn(shell_pid, da_base + fw->da_get_avail,   fw->o_geta, 20, sh_cave + SH_SYM_HOOK_GET_AVAIL,   "da_get_avail");
+        patch_fn(shell_pid, da_base + fw->da_get_token,   o_tok,      14, sh_cave + SH_SYM_HOOK_GET_TOKEN,   "da_get_token");
+        patch_fn(shell_pid, da_base + fw->da_send_text,   orig_send,  16, sh_cave + SH_SYM_HOOK_SEND_TEXT,   "da_send_text");
+        patch_fn(shell_pid, da_base + fw->da_get_link_st, o_link,     14, sh_cave + SH_SYM_HOOK_KEEP_ALIVE,  "da_get_link_st");
+        patch_fn(shell_pid, da_base + fw->da_get_csus_st, fw->o_csus, 15, sh_cave + SH_SYM_HOOK_KEEP_ALIVE,  "da_get_csus_st");
     }
     sys_ptrace(PT_DETACH, shell_pid, 0, 0);
     dlog("SceShellUI detached OK\n");
@@ -464,19 +530,19 @@ int main(void) {
         uint8_t *img = calloc(1, PD_CAVE_SIZE);
         memcpy(img, party_cave_bin, sizeof(party_cave_bin));
 
-        /* Trampoline: GetUserContext (0x21a0b0..0x21a0c2) */
+        /* Trampoline: GetUserContext (first 18 bytes) */
         uint8_t *tu = img + TRAMP_USERCTX_OFF;
         const uint8_t tu_head[11] = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x48,0x83,0xec,0x20};
         memcpy(tu, tu_head, 11); tu += 11;
-        *tu++ = 0x49; *tu++ = 0xbe; put64(tu, pd_base + OFF_PD_CANARY_PTR); tu += 8;
+        *tu++ = 0x49; *tu++ = 0xbe; put64(tu, pd_base + fw->pd_canary_ptr); tu += 8;
         *tu++ = 0x4d; *tu++ = 0x8b; *tu++ = 0x36;
-        make_abs_jmp14(tu, pd_base + OFF_PD_GET_USERCTX + 18, 14);
+        make_abs_jmp14(tu, pd_base + fw->pd_get_userctx + 18, 14);
 
         memcpy(img + 0x00, "DSCNGPD1", 8);
         put64(img + 0x08, pd_base);
-        put64(img + 0x10, pd_base + OFF_PD_ON_CSUS);
-        put64(img + 0x18, pd_base + OFF_PD_STR_ASSIGN);
-        put64(img + 0x20, pd_base + OFF_PD_GET_SEC);
+        put64(img + 0x10, pd_base + fw->pd_on_csus);
+        put64(img + 0x18, pd_base + fw->pd_str_assign);
+        put64(img + 0x20, pd_base + fw->pd_get_sec);
         put64(img + 0x28, pd_cave + TRAMP_USERCTX_OFF);
         memcpy(img + 0x50, token, strlen(token) + 1);
         memcpy(img + 0x150, tok_type, strlen(tok_type) + 1);
@@ -490,12 +556,11 @@ int main(void) {
         free(img);
 
         const uint8_t o_join[14] = {0x55,0x48,0x89,0xe5,0x53,0x50,0x83,0x7f,0x18,0x00,0x74,0x14,0x48,0x8d};
-        const uint8_t o_uctx[18] = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x48,0x83,0xec,0x20,0x4c,0x8b,0x35,0xd6,0x86,0x94,0x00};
         const uint8_t o_tjob[14] = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x41,0x54,0x53,0x48,0x83,0xec};
 
-        patch_fn(party_pid, pd_base + OFF_PD_JOIN_START,  o_join, 14, pd_cave + PD_SYM_HOOK_JOIN_START,   "pd_join_start");
-        patch_fn(party_pid, pd_base + OFF_PD_GET_USERCTX, o_uctx, 18, pd_cave + PD_SYM_HOOK_GET_USER_CTX, "pd_get_user_ctx");
-        patch_fn(party_pid, pd_base + OFF_PD_TOKEN_JOB,   o_tjob, 14, pd_cave + PD_SYM_HOOK_TOKEN_JOB_RUN,"pd_token_job");
+        patch_fn(party_pid, pd_base + fw->pd_join_start,  o_join,     14, pd_cave + PD_SYM_HOOK_JOIN_START,   "pd_join_start");
+        patch_fn(party_pid, pd_base + fw->pd_get_userctx, fw->o_uctx, 18, pd_cave + PD_SYM_HOOK_GET_USER_CTX, "pd_get_user_ctx");
+        patch_fn(party_pid, pd_base + fw->pd_token_job,   o_tjob,     14, pd_cave + PD_SYM_HOOK_TOKEN_JOB_RUN,"pd_token_job");
     }
     sys_ptrace(PT_DETACH, party_pid, 0, 0);
     dlog("ScePartyDaemon detached OK\n");
@@ -525,7 +590,7 @@ int main(void) {
             if (kernel_dynlib_handle(dd_pid, "libdiscord.sprx", &h_ld) == 0) {
                 uintptr_t ld_base = kernel_dynlib_mapbase_addr(dd_pid, h_ld);
                 if (ld_base && ld_base != last_ld_base) {
-                    uintptr_t target = ld_base + 0xd6997u;
+                    uintptr_t target = ld_base + fw->ld_max_dave;
                     uint8_t cur[6] = {0};
                     if (remote_read(dd_pid, target, cur, 6) == 0) {
                         if (memcmp(cur, dave_patch, 6) == 0) {

@@ -41,7 +41,7 @@ struct shellui_ctx {
 
     /* Mode flags */
     uint32_t raw_mode;              /* 0x78: 1 = strip leading space from "token":" <raw>" */
-    uint32_t _pad;                  /* 0x7c */
+    uint32_t csus_is_dword;         /* 0x7c: 0 = 13.20 (1B bool), 1 = 13.60 (4B RestrictedStatus) */
 
     /* Token config (NUL-terminated ASCII) */
     char token[256];                /* 0x80 */
@@ -61,7 +61,10 @@ static inline void force_avail_fields(void *self) {
     *(int32_t  *)(p + 0x1c0) = 0; /* account-link result OK */
     *(uint8_t  *)(p + 0x1c4) = 1; /* IsAccountLinked = true */
     *(int32_t  *)(p + 0x1c8) = 0; /* restriction result OK */
-    *(uint8_t  *)(p + 0x1cc) = 0; /* NoRestrictions (13.20 byte) */
+    if (g_ctx.csus_is_dword)
+        *(int32_t *)(p + 0x1cc) = 0; /* 13.60: RestrictedStatus.NoRestrictions (bypasses CSUS + age assurance) */
+    else
+        *(uint8_t *)(p + 0x1cc) = 0; /* 13.20: bool communicationSuspensionRestricted = false */
 }
 
 static inline void maybe_autostart(void *self) {
