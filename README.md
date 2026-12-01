@@ -2,6 +2,8 @@
 
 Standalone PS5 (**FW 13.20 & 13.60**) payload that enables Discord Game Base UI and two-way DAVE E2EE voice chat **without PSN**, **without country restrictions**, and **without 13.60 age-assurance gating**.
 
+![PS5 Game Base Discord](assets/discord-gamebase.jpg)
+
 ## User Flow (No PC / No DevTools)
 1. Send or autoload `out/ps5-discord-ng.elf` on your PS5.
 2. On first run (no saved credentials), the PS5 shows a notification:
