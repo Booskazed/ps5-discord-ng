@@ -10,6 +10,7 @@ extern "C" {
 #include <nlohmann/json.hpp>
 #include <openssl/aead.h>
 #include <openssl/sha.h>
+#include <ps5/mdbg.h>
 
 #include <atomic>
 #include <cstdlib>
@@ -149,7 +150,83 @@ static std::string g_voice_session_id;
 static int g_want_stream = 0;
 static int g_want_stop = 0;
 static int g_waiting_voice_claim = 0;
+static int g_use_bridge = 0;
 static stream_avcap_cfg_t g_req_cfg = { 1280, 720, 30, 5000000, 128000 };
+
+/* ---- SceDiscordDaemon (libdiscord.sprx) bridge cave layout ---- */
+struct dd_bridge_ctx {
+    uint64_t magic;              /* 0x00: "DSCNGDD1" */
+    uint64_t ld_base;            /* 0x08 */
+    uint64_t orig_gw_send;       /* 0x10 */
+    uint64_t orig_ws_poll;       /* 0x18 */
+    uint64_t fn_ws_send_text;    /* 0x20 */
+    uint64_t fn_json_get;        /* 0x28 */
+    uint64_t fn_json_as_str;     /* 0x30 */
+    uint64_t fn_free_sized;      /* 0x38 */
+    uint64_t gw_ws;              /* 0x40 */
+    uint64_t cnt_gw_send;        /* 0x48 */
+    uint64_t cnt_ws_poll;        /* 0x50 */
+    uint64_t cnt_cmd_sent;       /* 0x58 */
+    uint32_t sc_seq;             /* 0x60 */
+    uint32_t ssu_seq;            /* 0x64 */
+    uint32_t cmd_ready;          /* 0x68 */
+    uint32_t cmd_len;            /* 0x6c */
+    uint64_t reserved[2];        /* 0x70..0x7f */
+    char cmd_json[512];          /* 0x80 */
+    char sc_stream_key[128];     /* 0x280 */
+    char sc_rtc_server_id[32];   /* 0x300 */
+    char sc_rtc_channel_id[32];  /* 0x320 */
+    char ssu_stream_key[128];    /* 0x340 */
+    char ssu_endpoint[128];      /* 0x3c0 */
+    char ssu_token[128];         /* 0x440 */
+};
+
+static int g_dd_pid = 0;
+static uint64_t g_dd_cave = 0;
+static uint32_t g_dd_last_sc_seq = 0;
+static uint32_t g_dd_last_ssu_seq = 0;
+
+static int bridge_read(dd_bridge_ctx *out) {
+    if (g_dd_pid <= 0 || g_dd_cave == 0) return -1;
+    if (mdbg_copyout(g_dd_pid, (intptr_t)g_dd_cave, out, sizeof(*out)) != 0) return -1;
+    if (memcmp(&out->magic, "DSCNGDD1", 8) != 0) return -1;
+    return 0;
+}
+
+static int bridge_is_ready(void) {
+    dd_bridge_ctx ctx;
+    if (bridge_read(&ctx) != 0) return 0;
+    return (ctx.gw_ws != 0);
+}
+
+static int bridge_send_json(const json &j) {
+    if (g_dd_pid <= 0 || g_dd_cave == 0) return -1;
+    std::string s = j.dump();
+    if (s.size() == 0 || s.size() >= 511) return -1;
+
+    /* Wait briefly if previous command is still queued */
+    for (int i = 0; i < 40; i++) {
+        uint32_t ready = 0;
+        if (mdbg_copyout(g_dd_pid, (intptr_t)(g_dd_cave + offsetof(dd_bridge_ctx, cmd_ready)),
+                         &ready, sizeof(ready)) != 0) return -1;
+        if (ready == 0) break;
+        usleep(10000);
+    }
+
+    char buf[512];
+    memset(buf, 0, sizeof(buf));
+    memcpy(buf, s.data(), s.size());
+    uint32_t len = (uint32_t)s.size();
+    uint32_t one = 1;
+
+    if (mdbg_copyin(g_dd_pid, buf, (intptr_t)(g_dd_cave + offsetof(dd_bridge_ctx, cmd_json)), sizeof(buf)) != 0)
+        return -1;
+    if (mdbg_copyin(g_dd_pid, &len, (intptr_t)(g_dd_cave + offsetof(dd_bridge_ctx, cmd_len)), sizeof(len)) != 0)
+        return -1;
+    if (mdbg_copyin(g_dd_pid, &one, (intptr_t)(g_dd_cave + offsetof(dd_bridge_ctx, cmd_ready)), sizeof(one)) != 0)
+        return -1;
+    return 0;
+}
 
 static std::string g_stream_key;
 static std::string g_rtc_server_id;
@@ -333,7 +410,7 @@ static void *stream_session_thread(void *arg) {
     server_id  = g_rtc_server_id;
     channel_id = g_rtc_channel_id;
     self_uid   = g_st.user_id;
-    sess_id    = g_session_id;
+    sess_id    = g_use_bridge ? g_voice_session_id : g_session_id;
     cfg        = g_req_cfg;
     pthread_mutex_unlock(&g_mtx);
 
@@ -687,6 +764,7 @@ static void *main_gw_thread(void *arg) {
 
             /* Check pending UI actions */
             int do_claim_voice = 0, do_create = 0, do_delete = 0, do_launch = 0;
+            int use_bridge_now = 0;
             std::string gid, cid, skey;
             pthread_mutex_lock(&g_mtx);
             if (g_want_stop) {
@@ -694,6 +772,7 @@ static void *main_gw_thread(void *arg) {
                 g_want_stream = 0;
                 g_waiting_voice_claim = 0;
                 g_stream_stop.store(1);
+                use_bridge_now = g_use_bridge;
                 if (!g_stream_key.empty()) {
                     skey = g_stream_key;
                     g_stream_key.clear();
@@ -716,12 +795,55 @@ static void *main_gw_thread(void *arg) {
                 g_st.video_bytes = 0;
                 g_st.audio_packets = 0;
                 g_st.audio_bytes = 0;
-                if (g_voice_session_id != g_session_id) {
+                if (g_voice_session_id != g_session_id && bridge_is_ready()) {
+                    /* Simultaneous Game Base voice + Go Live via SceDiscordDaemon bridge! */
+                    dd_bridge_ctx bctx;
+                    if (bridge_read(&bctx) == 0) {
+                        g_dd_last_sc_seq = bctx.sc_seq;
+                        g_dd_last_ssu_seq = bctx.ssu_seq;
+                    }
+                    g_use_bridge = 1;
+                    use_bridge_now = 1;
+                    g_waiting_voice_claim = 0;
+                    do_create = 1;
+                } else if (g_voice_session_id != g_session_id) {
+                    g_use_bridge = 0;
+                    use_bridge_now = 0;
                     g_waiting_voice_claim = 1;
                     do_claim_voice = 1;
                 } else {
+                    g_use_bridge = 0;
+                    use_bridge_now = 0;
                     g_waiting_voice_claim = 0;
                     do_create = 1;
+                }
+            }
+            if (g_use_bridge && !g_stream_thr_running) {
+                dd_bridge_ctx bctx;
+                if (bridge_read(&bctx) == 0) {
+                    if (bctx.sc_seq != g_dd_last_sc_seq) {
+                        g_dd_last_sc_seq = bctx.sc_seq;
+                        bctx.sc_stream_key[sizeof(bctx.sc_stream_key) - 1] = '\0';
+                        bctx.sc_rtc_server_id[sizeof(bctx.sc_rtc_server_id) - 1] = '\0';
+                        bctx.sc_rtc_channel_id[sizeof(bctx.sc_rtc_channel_id) - 1] = '\0';
+                        g_stream_key     = bctx.sc_stream_key;
+                        g_rtc_server_id  = bctx.sc_rtc_server_id;
+                        g_rtc_channel_id = bctx.sc_rtc_channel_id;
+                        g_have_stream_create = 1;
+                        slog("[bridge] STREAM_CREATE key=%s rtc_srv=%s rtc_ch=%s\n",
+                             g_stream_key.c_str(), g_rtc_server_id.c_str(), g_rtc_channel_id.c_str());
+                    }
+                    if (bctx.ssu_seq != g_dd_last_ssu_seq) {
+                        g_dd_last_ssu_seq = bctx.ssu_seq;
+                        bctx.ssu_endpoint[sizeof(bctx.ssu_endpoint) - 1] = '\0';
+                        bctx.ssu_token[sizeof(bctx.ssu_token) - 1] = '\0';
+                        g_stream_endpoint = bctx.ssu_endpoint;
+                        g_stream_token    = bctx.ssu_token;
+                        if (!g_stream_endpoint.empty() && !g_stream_token.empty()) {
+                            g_have_stream_server = 1;
+                        }
+                        slog("[bridge] STREAM_SERVER_UPDATE endpoint=%s\n", g_stream_endpoint.c_str());
+                    }
                 }
             }
             if (g_have_stream_create && g_have_stream_server && !g_stream_thr_running) {
@@ -733,15 +855,18 @@ static void *main_gw_thread(void *arg) {
             }
             if (g_stream_thr_running && !g_stream_key.empty() && t - last_ping >= 20000) {
                 skey = g_stream_key;
+                use_bridge_now = g_use_bridge;
                 last_ping = t;
             }
             pthread_mutex_unlock(&g_mtx);
 
             if (do_delete) {
-                slog("[gw] sending OP 19 STREAM_DELETE (%s)\n", skey.c_str());
-                ws_send_json(ws, {{"op", 19}, {"d", {{"stream_key", skey}}}});
+                slog("[gw] sending OP 19 STREAM_DELETE (%s, bridge=%d)\n", skey.c_str(), use_bridge_now);
+                json j = {{"op", 19}, {"d", {{"stream_key", skey}}}};
+                if (use_bridge_now) bridge_send_json(j); else ws_send_json(ws, j);
             } else if (!skey.empty() && !do_create && !do_claim_voice) {
-                ws_send_json(ws, {{"op", 21}, {"d", {{"stream_key", skey}}}});
+                json j = {{"op", 21}, {"d", {{"stream_key", skey}}}};
+                if (use_bridge_now) bridge_send_json(j); else ws_send_json(ws, j);
             }
             if (do_claim_voice) {
                 slog("[gw] claiming voice session via OP 4 (guild=%s chan=%s)\n", gid.c_str(), cid.c_str());
@@ -758,7 +883,8 @@ static void *main_gw_thread(void *arg) {
                 ws_send_json(ws, vsu);
             }
             if (do_create) {
-                slog("[gw] sending OP 18 STREAM_CREATE (guild=%s chan=%s)\n", gid.c_str(), cid.c_str());
+                slog("[gw] sending OP 18 STREAM_CREATE (guild=%s chan=%s bridge=%d)\n",
+                     gid.c_str(), cid.c_str(), use_bridge_now);
                 json sc = {
                     {"op", 18},
                     {"d", {
@@ -768,20 +894,23 @@ static void *main_gw_thread(void *arg) {
                         {"preferred_region", nullptr}
                     }}
                 };
-                ws_send_json(ws, sc);
+                if (use_bridge_now) bridge_send_json(sc); else ws_send_json(ws, sc);
             }
             int want_pause = g_want_paused.exchange(-1);
             std::string pause_key;
+            int pause_bridge = 0;
             pthread_mutex_lock(&g_mtx);
             if (want_pause >= 0 && !g_stream_key.empty()) {
                 pause_key = g_stream_key;
+                pause_bridge = g_use_bridge;
             }
             pthread_mutex_unlock(&g_mtx);
             if (want_pause >= 0 && !pause_key.empty()) {
-                ws_send_json(ws, {
+                json pj = {
                     {"op", 22},
                     {"d", {{"stream_key", pause_key}, {"paused", want_pause != 0}}}
-                });
+                };
+                if (pause_bridge) bridge_send_json(pj); else ws_send_json(ws, pj);
             }
 
             if (do_launch) {
@@ -1029,4 +1158,17 @@ extern "C" void stream_gw_get_status(stream_status_t *out) {
     pthread_mutex_lock(&g_mtx);
     *out = g_st;
     pthread_mutex_unlock(&g_mtx);
+}
+
+extern "C" void stream_gw_set_daemon_bridge(int dd_pid, uint64_t dd_cave) {
+    pthread_mutex_lock(&g_mtx);
+    g_dd_pid = dd_pid;
+    g_dd_cave = dd_cave;
+    if (dd_pid <= 0 || dd_cave == 0) {
+        g_dd_last_sc_seq = 0;
+        g_dd_last_ssu_seq = 0;
+    }
+    pthread_mutex_unlock(&g_mtx);
+    slog("[bridge] daemon bridge %s (pid=%d cave=%#lx)\n",
+         (dd_pid > 0 && dd_cave) ? "ARMED" : "CLEARED", dd_pid, (unsigned long)dd_cave);
 }

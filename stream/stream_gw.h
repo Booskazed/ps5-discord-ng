@@ -57,4 +57,9 @@ void stream_gw_request_keyframe(void);
 /* Snapshot current status for HTTP UI. */
 void stream_gw_get_status(stream_status_t *out);
 
+/* Register/clear the SceDiscordDaemon (libdiscord.sprx) bridge cave for
+ * simultaneous PS5 Game Base voice + Go Live streaming.
+ */
+void stream_gw_set_daemon_bridge(int dd_pid, uint64_t dd_cave);
+
 #endif
