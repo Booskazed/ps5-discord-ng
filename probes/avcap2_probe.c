@@ -99,6 +99,12 @@ static struct {
 
 static int resolve_avcap2(void) {
     int res = 0;
+    /* Preload libSceAvcap2's dependencies (libSceLibcInternal + libSceIpmi) */
+    int h_libc = sceKernelLoadStartModule("/system/common/lib/libSceLibcInternal.sprx", 0, NULL, 0, NULL, &res);
+    plog("LoadStart libSceLibcInternal.sprx -> h=%#x res=%#x\n", h_libc, res);
+    int h_ipmi = sceKernelLoadStartModule("/system/common/lib/libSceIpmi.sprx", 0, NULL, 0, NULL, &res);
+    plog("LoadStart libSceIpmi.sprx -> h=%#x res=%#x\n", h_ipmi, res);
+
     int h = sceKernelLoadStartModule("/system/common/lib/libSceAvcap2.sprx", 0, NULL, 0, NULL, &res);
     plog("LoadStart libSceAvcap2.sprx -> h=%#x res=%#x\n", h, res);
     if (h < 0) return -1;
