@@ -249,31 +249,52 @@ static int rsa_oaep_decrypt(void *pkey, const uint8_t *in, size_t inlen, uint8_t
 }
 
 /* Exchange ticket for encrypted_token via HTTPS POST */
-static int exchange_ticket(const char *ticket, char *enc_tok_out, size_t cap) {
+static int exchange_ticket(const char *ticket, char *enc_tok_out, size_t cap,
+                           char *err_out, size_t err_cap) {
     struct tls_conn c;
-    if (tls_connect(&c, "discord.com", "443") != 0) return -1;
+    if (tls_connect(&c, "discord.com", "443") != 0) {
+        snprintf(err_out, err_cap, "Ticket exchange failed (TLS connect)");
+        return -1;
+    }
 
-    char body[512];
+    char body[1280];
     int blen = snprintf(body, sizeof(body), "{\"ticket\":\"%s\"}", ticket);
-    char req[1024];
+    if (blen <= 0 || blen >= (int)sizeof(body)) {
+        tls_close(&c);
+        snprintf(err_out, err_cap, "Ticket exchange failed (ticket too long)");
+        return -1;
+    }
+
+    char req[2048];
     int rlen = snprintf(req, sizeof(req),
         "POST /api/v9/users/@me/remote-auth/login HTTP/1.1\r\n"
         "Host: discord.com\r\n"
         "Origin: https://discord.com\r\n"
-        "User-Agent: Mozilla/5.0 (PlayStation; PlayStation 5)\r\n"
+        "Referer: https://discord.com/login\r\n"
+        "Accept: */*\r\n"
+        "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\r\n"
         "Content-Type: application/json\r\n"
         "Content-Length: %d\r\n"
         "Connection: close\r\n\r\n%s", blen, body);
 
-    if (tls_write_all(&c, (const uint8_t *)req, (size_t)rlen) != 0) {
+    if (rlen <= 0 || rlen >= (int)sizeof(req) ||
+        tls_write_all(&c, (const uint8_t *)req, (size_t)rlen) != 0) {
         tls_close(&c);
+        snprintf(err_out, err_cap, "Ticket exchange failed (HTTPS write)");
         return -1;
     }
 
-    char resp[4096];
+    const size_t resp_cap = 16384;
+    char *resp = malloc(resp_cap);
+    if (!resp) {
+        tls_close(&c);
+        snprintf(err_out, err_cap, "Ticket exchange failed (OOM)");
+        return -1;
+    }
+
     size_t total = 0;
-    while (total + 1 < sizeof(resp)) {
-        int n = g_ssl.SSL_read(c.ssl, resp + total, (int)(sizeof(resp) - 1 - total));
+    while (total + 1 < resp_cap) {
+        int n = g_ssl.SSL_read(c.ssl, resp + total, (int)(resp_cap - 1 - total));
         if (n <= 0) break;
         total += (size_t)n;
     }
@@ -281,8 +302,34 @@ static int exchange_ticket(const char *ticket, char *enc_tok_out, size_t cap) {
     tls_close(&c);
 
     const char *jb = strstr(resp, "\r\n\r\n");
-    if (!jb) return -1;
-    return json_get_str(jb + 4, "encrypted_token", enc_tok_out, cap);
+    if (!jb) {
+        snprintf(err_out, err_cap, "Ticket exchange failed (empty/bad HTTP, %zu B)", total);
+        free(resp);
+        return -1;
+    }
+
+    int rc = json_get_str(jb + 4, "encrypted_token", enc_tok_out, cap);
+    if (rc != 0) {
+        /* Extract HTTP status line + body snippet for diagnosis */
+        char status_line[48] = {0};
+        const char *eol = strstr(resp, "\r\n");
+        size_t slen = eol ? (size_t)(eol - resp) : strlen(resp);
+        if (slen >= sizeof(status_line)) slen = sizeof(status_line) - 1;
+        memcpy(status_line, resp, slen);
+
+        const char *b = jb + 4;
+        while (*b == ' ' || *b == '\r' || *b == '\n') b++;
+        if (strstr(b, "captcha")) {
+            snprintf(err_out, err_cap, "Discord requested CAPTCHA (%s) - use manual token below", status_line);
+        } else {
+            snprintf(err_out, err_cap, "Ticket exchange failed (%s): %.56s", status_line, b);
+        }
+        for (char *p = err_out; *p; p++) {
+            if (*p == '"' || *p == '\\' || *p == '\r' || *p == '\n') *p = ' ';
+        }
+    }
+    free(resp);
+    return rc;
 }
 
 static void set_err(const char *msg) {
@@ -354,7 +401,7 @@ static void *ra_worker(void *arg) {
         "Sec-WebSocket-Key: %s\r\n"
         "Sec-WebSocket-Version: 13\r\n"
         "Origin: https://discord.com\r\n"
-        "User-Agent: Mozilla/5.0 (PlayStation; PlayStation 5)\r\n\r\n",
+        "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\r\n\r\n",
         ws_key_b64);
     if (tls_write_all(&c, (const uint8_t *)upgrade, (size_t)ulen) != 0) {
         set_err("WebSocket upgrade write failed");
@@ -463,10 +510,13 @@ static void *ra_worker(void *arg) {
             snprintf(g_snap.username, sizeof(g_snap.username), "%s", uname);
             pthread_mutex_unlock(&g_mu);
         } else if (strcmp(jop, "pending_login") == 0) {
-            char ticket[512], enc_tok[1024];
-            if (json_get_str(msg, "ticket", ticket, sizeof(ticket)) != 0 ||
-                exchange_ticket(ticket, enc_tok, sizeof(enc_tok)) != 0) {
-                set_err("Ticket exchange failed");
+            char ticket[1024], enc_tok[1024], err_msg[160] = "Ticket exchange failed";
+            if (json_get_str(msg, "ticket", ticket, sizeof(ticket)) != 0) {
+                set_err("Ticket missing in pending_login");
+                break;
+            }
+            if (exchange_ticket(ticket, enc_tok, sizeof(enc_tok), err_msg, sizeof(err_msg)) != 0) {
+                set_err(err_msg);
                 break;
             }
             uint8_t ct[512], pt[512];
