@@ -34,6 +34,7 @@
 #include <ps5/mdbg.h>
 
 #include "caves_embed.h"
+#include "hermes_ui.h"
 #include "libressl_dyn.h"
 #include "presence.h"
 #include "setup_http.h"
@@ -520,6 +521,13 @@ int main(void) {
         patch_fn(shell_pid, da_base + fw->da_send_text,   orig_send,  16, sh_cave + SH_SYM_HOOK_SEND_TEXT,   "da_send_text");
         patch_fn(shell_pid, da_base + fw->da_get_link_st, o_link,     14, sh_cave + SH_SYM_HOOK_KEEP_ALIVE,  "da_get_link_st");
         patch_fn(shell_pid, da_base + fw->da_get_csus_st, fw->o_csus, 15, sh_cave + SH_SYM_HOOK_KEEP_ALIVE,  "da_get_csus_st");
+
+        stream_log_init("/data/discord_ng/stream.log");
+        if (hermes_ui_install(shell_pid, g, remote_mmap_rwx, remote_read, remote_write_d) == 0) {
+            dlog("Hermes Control Center Go Live UI hook installed\n");
+        } else {
+            dlog("WARN: Hermes UI hook skipped (web UI fallback on :%d)\n", SETUP_HTTP_PORT);
+        }
     }
     sys_ptrace(PT_DETACH, shell_pid, 0, 0);
     dlog("SceShellUI detached OK\n");
@@ -591,8 +599,7 @@ int main(void) {
     }
     memset(token, 0, sizeof(token));
 
-    /* Start integrated native Go Live engine (Avcap2 + Opus + DAVE) + control UI on :8099 */
-    stream_log_init("/data/discord_ng/stream.log");
+    /* Start integrated native Go Live engine (Avcap2 + Opus + DAVE) + control API on :8099 */
     if (stream_avcap_global_init() == 0) {
         dlog("Go Live Avcap2 initialized\n");
     } else {

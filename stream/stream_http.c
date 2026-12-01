@@ -97,16 +97,26 @@ static const char INDEX_HTML[] =
 "</script></body></html>";
 
 static void send_http(int fd, int code, const char *ctype, const char *body, size_t blen) {
-    char hdr[256];
+    char hdr[320];
     int hlen = snprintf(hdr, sizeof(hdr),
         "HTTP/1.1 %d %s\r\n"
         "Content-Type: %s\r\n"
         "Content-Length: %zu\r\n"
+        "Access-Control-Allow-Origin: *\r\n"
+        "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
         "Connection: close\r\n\r\n",
-        code, code == 200 ? "OK" : "Bad Request", ctype, blen);
+        code, code == 200 ? "OK" : (code == 204 ? "No Content" : "Bad Request"), ctype, blen);
     send(fd, hdr, (size_t)hlen, 0);
     if (blen > 0) send(fd, body, blen, 0);
 }
+
+static int g_preset_idx = 3; /* default: 3 = 1080p60 */
+static const struct { uint32_t w, h, fps, bps; } G_PRESETS[4] = {
+    { 1280,  720, 30,  5000000 },
+    { 1280,  720, 60,  8000000 },
+    { 1920, 1080, 30,  8000000 },
+    { 1920, 1080, 60, 10000000 },
+};
 
 static uint32_t parse_qparam(const char *path, const char *key, uint32_t def) {
     char pat[32];
@@ -129,7 +139,9 @@ static void handle_client(int cfd) {
     char method[16] = {0}, path[256] = {0};
     sscanf(req, "%15s %255s", method, path);
 
-    if (strcmp(path, "/") == 0 || strncmp(path, "/index", 6) == 0) {
+    if (strcmp(method, "OPTIONS") == 0) {
+        send_http(cfd, 204, "text/plain", "", 0);
+    } else if (strcmp(path, "/") == 0 || strncmp(path, "/index", 6) == 0) {
         send_http(cfd, 200, "text/html; charset=utf-8", INDEX_HTML, sizeof(INDEX_HTML) - 1);
     } else if (strcmp(path, "/api/status") == 0) {
         stream_status_t st;
@@ -138,7 +150,7 @@ static void handle_client(int cfd) {
         int jlen = snprintf(json_buf, sizeof(json_buf),
             "{\"gw_connected\":%s,\"username\":\"%s\",\"user_id\":\"%s\","
             "\"guild_id\":\"%s\",\"channel_id\":\"%s\",\"in_voice\":%s,"
-            "\"state\":\"%s\",\"paused\":%s,\"last_error\":\"%s\","
+            "\"state\":\"%s\",\"paused\":%s,\"preset\":%d,\"last_error\":\"%s\","
             "\"width\":%u,\"height\":%u,\"fps\":%u,\"bitrate\":%u,"
             "\"dave_version\":%u,\"viewer_count\":%u,"
             "\"video_frames\":%llu,\"video_keyframes\":%llu,\"video_bytes\":%llu,"
@@ -146,7 +158,7 @@ static void handle_client(int cfd) {
             "\"live_video_kbps\":%u,\"live_fps\":%u}",
             st.gw_connected ? "true" : "false", st.username, st.user_id,
             st.guild_id, st.channel_id, st.in_voice ? "true" : "false",
-            state_str(st.state), st.paused ? "true" : "false", st.last_error,
+            state_str(st.state), st.paused ? "true" : "false", g_preset_idx, st.last_error,
             st.width, st.height, st.fps, st.bitrate,
             (unsigned)st.dave_version, st.viewer_count,
             (unsigned long long)st.video_frames,
@@ -156,6 +168,27 @@ static void handle_client(int cfd) {
             (unsigned long long)st.audio_bytes,
             st.live_video_kbps, st.live_fps);
         send_http(cfd, 200, "application/json", json_buf, (size_t)jlen);
+    } else if (strncmp(path, "/api/toggle", 11) == 0) {
+        stream_status_t st;
+        stream_gw_get_status(&st);
+        if (st.state == STREAM_STATE_LIVE || st.state == STREAM_STATE_CONNECTING) {
+            stream_gw_request_stop();
+            send_http(cfd, 200, "application/json", "{\"ok\":true,\"action\":\"stop\"}", 27);
+        } else {
+            int p = g_preset_idx;
+            if (p < 0 || p > 3) p = 3;
+            int rc = stream_gw_request_start(G_PRESETS[p].w, G_PRESETS[p].h,
+                                             G_PRESETS[p].fps, G_PRESETS[p].bps);
+            const char *resp = (rc == 0) ? "{\"ok\":true,\"action\":\"start\"}" : "{\"ok\":false}";
+            send_http(cfd, 200, "application/json", resp, strlen(resp));
+        }
+    } else if (strncmp(path, "/api/preset", 11) == 0) {
+        int p = (int)parse_qparam(path, "i", 99);
+        if (p == 99) p = (g_preset_idx + 1) & 3;
+        if (p >= 0 && p <= 3) g_preset_idx = p;
+        char resp[64];
+        int rlen = snprintf(resp, sizeof(resp), "{\"ok\":true,\"preset\":%d}", g_preset_idx);
+        send_http(cfd, 200, "application/json", resp, (size_t)rlen);
     } else if (strncmp(path, "/api/start", 10) == 0) {
         uint32_t w   = parse_qparam(path, "w", 1280);
         uint32_t h   = parse_qparam(path, "h", 720);
