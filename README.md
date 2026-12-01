@@ -1,6 +1,22 @@
+<div align="center">
+
+![ps5-discord-ng — No-PSN Discord voice chat & native 1080p60 Go Live on PS5](assets/readme-banner.png)
+
 # ps5-discord-ng
 
-Standalone PS5 (**FW 13.20 & 13.60**) payload that enables Discord Game Base UI and two-way DAVE E2EE voice chat **without PSN**, **without country restrictions**, and **without 13.60 age-assurance gating**.
+### Discord on PS5, unchained.
+
+**One ELF. No PSN. Full Game Base voice + native 1080p60 Go Live.**
+
+Standalone PS5 payload that enables native Discord Game Base UI, two-way DAVE E2EE voice chat, and hardware-accelerated 1080p60 Go Live streaming **without PSN**, **without country restrictions**, and **without 13.60 age-assurance gating**.
+
+[![PS5](https://img.shields.io/badge/Platform-PlayStation%205-174B91?style=for-the-badge)](#user-flow-no-pc--no-devtools)
+[![Firmware](https://img.shields.io/badge/Firmware-13.20%20%7C%2013.60-168E78?style=for-the-badge)](#user-flow-no-pc--no-devtools)
+[![DAVE E2EE](https://img.shields.io/badge/Voice%20%26%20Stream-DAVE%20E2EE-5865F2?style=for-the-badge)](#native-go-live-streaming)
+
+</div>
+
+---
 
 ![PS5 Game Base Discord](assets/discord-gamebase.jpg)
 
@@ -12,9 +28,14 @@ Standalone PS5 (**FW 13.20 & 13.60**) payload that enables Discord Game Base UI 
    - Scan the **Discord QR code** (rendered locally as SVG on the PS5) or tap **Open in Discord App** on your phone and confirm login — powered by Discord Remote Auth v2 (`wss://remote-auth-gateway.discord.gg/?v=2`) with RSA-2048 OAEP-SHA256 running directly on the PS5 via `libSceLibreSsl3.sprx`.
    - Or use the collapsible **Manual token** fallback.
 4. Your token is encrypted at rest in `/data/discord_ng/vault.bin` (`0600`) using **AES-256-GCM** with a console-bound key derived from the PS5's `OpenPsId` + random salt, and the setup HTTP server shuts down immediately.
-5. `ps5-discord-ng.elf` hooks `SceShellUI` (`Sce.Vsh.DiscordAccessor.dll.sprx`) and `ScePartyDaemon` (`NPXS40109`), then stays resident watching `SceDiscordDaemon` to patch `libdiscord.sprx + 0xd6997` (`max_dave_protocol_version = 1`) whenever a voice call starts.
+5. `ps5-discord-ng.elf` hooks `SceShellUI` (`Sce.Vsh.DiscordAccessor.dll.sprx` + chainable Hermes Control Center UI) and `ScePartyDaemon` (`NPXS40109`), then stays resident watching `SceDiscordDaemon` to patch `libdiscord.sprx + 0xd6997` (`max_dave_protocol_version = 1`) and attach the simultaneous-voice Go Live bridge whenever a voice call starts.
 
 To re-authenticate later, create an empty `/data/discord_ng/reauth` file (or delete `/data/discord_ng/vault.bin`) and re-run `ps5-discord-ng.elf`.
+
+## Native Go Live Streaming
+- **Hardware-encoded H.264** (`libSceAvcap2` + `ResourceArbitrator`, up to **1080p @ 60 fps**) + **48 kHz stereo Opus** game audio (`share` ring) + full **DAVE E2EE** (`libdave` + `mlspp` + BoringSSL) and `aead_aes256_gcm_rtpsize` transport — zero PC and zero capture card required.
+- **Auto-pause on Home / privacy screens** (`OP 22 STREAM_SET_PAUSED`) with instant keyframe recovery when returning to a game.
+- **Simultaneous Game Base voice + Go Live** via the `SceDiscordDaemon` gateway bridge, plus native **Control Center Discord Voice Chat card** Options menu controls (with web control fallback on `http://<ps5-ip>:8099/`).
 
 ## Build (WSL + ps5-payload-sdk)
 
