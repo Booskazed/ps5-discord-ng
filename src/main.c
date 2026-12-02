@@ -443,6 +443,12 @@ int ps5_bridge_write(pid_t pid, uintptr_t addr, const void *buf, size_t len) {
     return rc;
 }
 
+/* Write to a live (detached) process via mdbg_copyin, falling back to brief PT_ATTACH */
+static int remote_write_live(pid_t pid, uintptr_t a, const void *s, size_t l) {
+    if (mdbg_copyin(pid, s, (intptr_t)a, l) == 0) return 0;
+    return ps5_bridge_write(pid, a, s, l);
+}
+
 static uintptr_t gadget_of(pid_t pid) {
     intptr_t a = kernel_dynlib_resolve(pid, 0x1, "HoLVWNanBBc");
     if (!a) a = kernel_dynlib_resolve(pid, 0x2001, "HoLVWNanBBc");
@@ -902,7 +908,7 @@ int main(void) {
     unsigned proc_tick = 0;
 
     for (;;) {
-        hermes_ui_poll(shell_pid, remote_read, remote_write_d);
+        hermes_ui_poll(shell_pid, remote_read, remote_write_live);
 
         /* ~1 Hz crash/respawn detection for SceShellUI and ScePartyDaemon */
         if (++proc_tick >= 40u) {
