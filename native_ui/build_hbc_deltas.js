@@ -124,6 +124,7 @@ function patchVoiceChatPanel(inPath, fidMore, fidButtons, moreIp, envSlots, labe
 const results = [
   patchVoiceChatPanel(path.join(KB_SPRX, '13.60/rnps/NPXS40036.hbc'), 40853, 40827, 656, [1, 2, 16, 19, 7, 5, 15], 'ac_1360'),
   patchVoiceChatPanel(path.join(KB_SPRX, '13.42/rnps/NPXS40036.hbc'), 40853, 40827, 656, [1, 2, 16, 19, 7, 5, 15], 'ac_1342'),
+  patchVoiceChatPanel(path.join(KB_SPRX, '13.40/rnps/NPXS40036.hbc'), 40853, 40827, 656, [1, 2, 16, 19, 7, 5, 15], 'ac_1340'),
   patchVoiceChatPanel(path.join(KB_SPRX, '13.20/rnps/NPXS40036.hbc'), 40757, 40731, 656, [1, 2, 16, 19, 7, 5, 15], 'ac_1320'),
   patchVoiceChatPanel(path.join(KB_SPRX, '12.70/rnps/NPXS40036.hbc'), 39269, 39243, 641, [1, 2, 15, 18, 7, 5, 14], 'ac_1270'),
   patchVoiceChatPanel(path.join(KB_SPRX, '12.20/rnps/NPXS40036.hbc'), 39237, 39211, 641, [1, 2, 15, 18, 7, 5, 14], 'ac_1220'),

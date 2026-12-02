@@ -189,6 +189,7 @@ int hermes_ui_install(pid_t shell_pid, uintptr_t gadget,
     static const struct { const uint8_t *blob; size_t sz; size_t dst_len; } AC_DELTAS[] = {
         { dng_delta_ac_1360, sizeof(dng_delta_ac_1360), (size_t)DNG_DELTA_AC_1360_DST_LEN },
         { dng_delta_ac_1342, sizeof(dng_delta_ac_1342), (size_t)DNG_DELTA_AC_1342_DST_LEN },
+        { dng_delta_ac_1340, sizeof(dng_delta_ac_1340), (size_t)DNG_DELTA_AC_1340_DST_LEN },
         { dng_delta_ac_1320, sizeof(dng_delta_ac_1320), (size_t)DNG_DELTA_AC_1320_DST_LEN },
         { dng_delta_ac_1270, sizeof(dng_delta_ac_1270), (size_t)DNG_DELTA_AC_1270_DST_LEN },
         { dng_delta_ac_1220, sizeof(dng_delta_ac_1220), (size_t)DNG_DELTA_AC_1220_DST_LEN },
