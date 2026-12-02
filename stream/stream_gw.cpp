@@ -831,7 +831,7 @@ static void *main_gw_thread(void *arg) {
                             {"name", std::string(gname)},
                             {"type", 0},
                             {"details", "Playing on PlayStation 5"},
-                            {"timestamps", {{"start", (int64_t)time(NULL) * 1000LL}}}
+                            {"timestamps", {{"start", stream_ws_utc_now_ms()}}}
                         });
                     }
                     json pres = {

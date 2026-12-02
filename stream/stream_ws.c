@@ -14,8 +14,60 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
+
+static int64_t g_utc_offset_sec = 0;
+
+static int64_t days_from_civil(int y, unsigned m, unsigned d) {
+    y -= (m <= 2);
+    int era = (y >= 0 ? y : y - 399) / 400;
+    unsigned yoe = (unsigned)(y - era * 400);
+    unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return (int64_t)era * 146097 + (int64_t)doe - 719468;
+}
+
+static void sync_utc_from_http_date(const char *hdr) {
+    static const char *MONS[12] = {
+        "Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"
+    };
+    const char *p = hdr;
+    while ((p = strstr(p, "\r\n")) != NULL) {
+        p += 2;
+        if (strncasecmp(p, "Date:", 5) == 0) {
+            p += 5;
+            while (*p == ' ' || *p == '\t') p++;
+            const char *comma = strchr(p, ',');
+            if (comma) p = comma + 1;
+            int day = 0, year = 0, hh = 0, mm = 0, ss = 0;
+            char mon[8] = {0};
+            if (sscanf(p, " %d %3s %d %d:%d:%d", &day, mon, &year, &hh, &mm, &ss) == 6) {
+                unsigned m = 0;
+                for (unsigned i = 0; i < 12; i++) {
+                    if (strncasecmp(mon, MONS[i], 3) == 0) { m = i + 1; break; }
+                }
+                if (m >= 1 && m <= 12 && year >= 2020) {
+                    int64_t srv = days_from_civil(year, m, (unsigned)day) * 86400LL
+                                + (int64_t)hh * 3600LL + (int64_t)mm * 60LL + (int64_t)ss;
+                    int64_t loc = (int64_t)time(NULL);
+                    g_utc_offset_sec = srv - loc;
+                    if (g_utc_offset_sec > 5 || g_utc_offset_sec < -5) {
+                        slog("[ws] synced UTC clock from Discord Date header (offset=%+lld s)\n",
+                             (long long)g_utc_offset_sec);
+                    }
+                }
+            }
+            return;
+        }
+    }
+}
+
+int64_t stream_ws_utc_now_ms(void) {
+    return ((int64_t)time(NULL) + g_utc_offset_sec) * 1000LL;
+}
 
 struct stream_ws {
     int fd;
@@ -168,6 +220,7 @@ stream_ws_t *stream_ws_connect(const char *host, uint16_t port, const char *path
         SSL_free(ssl); SSL_CTX_free(ctx); close(fd);
         return NULL;
     }
+    sync_utc_from_http_date(hdr);
 
     stream_ws_t *ws = calloc(1, sizeof(*ws));
     ws->fd = fd;
