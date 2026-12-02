@@ -32,8 +32,8 @@ extern "C" int ps5_bridge_write(pid_t pid, uintptr_t addr, const void *buf, size
 
 /* ---- Vault reader (byte-for-byte compatible with src/vault.c) ---- */
 static const uint8_t VAULT_MAGIC[8] = {'D','S','C','N','G','V','0','1'};
-#define VAULT_PATH "/data/discord_ng/vault.bin"
-#define TOKEN_FALLBACK_PATH "/data/discord_ng/token.txt"
+#define VAULT_PATH "/data/discord-ng/vault.bin"
+#define TOKEN_FALLBACK_PATH "/data/discord-ng/token.txt"
 
 struct vault_creds {
     uint32_t raw_mode;

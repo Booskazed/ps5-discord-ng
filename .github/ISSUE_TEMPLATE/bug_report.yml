@@ -8,7 +8,7 @@ body:
         > **Before opening an issue:**
         > 1. Download and test the **[latest release](https://github.com/geodox/ps5-discord-ng/releases)** of `ps5-discord-ng.elf`.
         > 2. Read the **[Troubleshooting section](https://github.com/geodox/ps5-discord-ng#troubleshooting)** in the README.
-        > 3. Grab **`discord-ng.log`** from **`http://<ps5-ip>:8099/api/log`** (or via FTP at `/data/discord_ng/discord-ng.log`). Reports without `discord-ng.log` cannot be diagnosed.
+        > 3. Grab **`discord-ng.log`** from **`http://<ps5-ip>:8099/api/log`** (or via FTP at `/data/discord-ng/discord-ng.log`). Reports without `discord-ng.log` cannot be diagnosed.
 
   - type: checkboxes
     id: preflight
@@ -41,6 +41,7 @@ body:
         - "12.20"
         - "12.40"
         - "12.70"
+        - "13.00"
         - "13.20"
         - "13.40"
         - "13.42"
@@ -96,7 +97,7 @@ body:
     id: log
     attributes:
       label: discord-ng.log (REQUIRED)
-      description: Download from `http://<ps5-ip>:8099/api/log` or FTP `/data/discord_ng/discord-ng.log` and drag-and-drop the file here (or paste its contents).
-      placeholder: "Attach or paste /data/discord_ng/discord-ng.log here..."
+      description: Download from `http://<ps5-ip>:8099/api/log` or FTP `/data/discord-ng/discord-ng.log` and drag-and-drop the file here (or paste its contents).
+      placeholder: "Attach or paste /data/discord-ng/discord-ng.log here..."
     validations:
       required: true

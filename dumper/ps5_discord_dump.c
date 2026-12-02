@@ -840,7 +840,7 @@ int main(void) {
                             "<form method=POST action='/rescan' style='margin:0'><button class='btn sec' type=submit>Re-scan NPXS40036.hbc</button></form>"
                             "<h2>Custom PS5 Paths (Batch)</h2>"
                             "<div class=sub>One absolute PS5 path per line. SELFs/SPRXs are auto-decrypted; other files are copied raw.</div>"
-                            "<textarea id=paths placeholder='/system/common/lib/libSceAvCapture.sprx\n/data/discord_ng/discord_ng.log'></textarea>"
+                            "<textarea id=paths placeholder='/system/common/lib/libSceAvCapture.sprx\n/data/discord-ng/discord-ng.log'></textarea>"
                             "<button id=go class=btn onclick='runBatch()'>Download Selected / Custom Batch ZIP</button>"
                             "<div id=st class=st></div>"
                             "<a class='btn stop' href='/done'>Stop Dumper</a>"

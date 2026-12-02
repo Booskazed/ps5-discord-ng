@@ -8,6 +8,6 @@
 #endif
 
 #define DNG_VERSION_FULL DNG_VERSION " (" DNG_GIT_SHA ")"
-#define DNG_LOG_PATH     "/data/discord_ng/discord-ng.log"
+#define DNG_LOG_PATH     "/data/discord-ng/discord-ng.log"
 
 #endif

@@ -9,7 +9,7 @@ static FILE *g_log_fp = NULL;
 static pthread_mutex_t g_log_mtx = PTHREAD_MUTEX_INITIALIZER;
 
 void stream_log_init(const char *path) {
-    mkdir("/data/discord_ng", 0700);
+    mkdir("/data/discord-ng", 0700);
     pthread_mutex_lock(&g_log_mtx);
     if (g_log_fp) fclose(g_log_fp);
     g_log_fp = fopen(path, "wb");

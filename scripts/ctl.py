@@ -58,7 +58,7 @@ def ftp_get_text(ftp: ftplib.FTP, remote: str) -> str:
 def parse_state(host: str) -> dict:
     ftp = ftp_connect(host)
     try:
-        txt = ftp_get_text(ftp, "/data/discord_ng/state.txt")
+        txt = ftp_get_text(ftp, "/data/discord-ng/state.txt")
     finally:
         ftp.quit()
     out = {}
@@ -78,12 +78,12 @@ def cmd_deploy(args):
 
     ftp = ftp_connect(args.host)
     try:
-        ftp_ensure_dir(ftp, "/data/discord_ng")
-        ftp_put_bytes(ftp, "/data/discord_ng/token.txt", tok_raw.encode("ascii") + b"\n")
-        ftp_put_bytes(ftp, "/data/discord_ng/mode.txt", args.type.encode("ascii") + b"\n")
+        ftp_ensure_dir(ftp, "/data/discord-ng")
+        ftp_put_bytes(ftp, "/data/discord-ng/token.txt", tok_raw.encode("ascii") + b"\n")
+        ftp_put_bytes(ftp, "/data/discord-ng/mode.txt", args.type.encode("ascii") + b"\n")
     finally:
         ftp.quit()
-    print(f"Uploaded token.txt + mode.txt ({args.type}) to /data/discord_ng/")
+    print(f"Uploaded token.txt + mode.txt ({args.type}) to /data/discord-ng/")
 
     elf_data = ELF_PATH.read_bytes()
     with socket.create_connection((args.host, ELF_PORT), timeout=15) as s:
@@ -97,8 +97,8 @@ def cmd_deploy(args):
 def cmd_log(args):
     ftp = ftp_connect(args.host)
     try:
-        print("=== /data/discord_ng/discord-ng.log ===")
-        print(ftp_get_text(ftp, "/data/discord_ng/discord-ng.log").rstrip())
+        print("=== /data/discord-ng/discord-ng.log ===")
+        print(ftp_get_text(ftp, "/data/discord-ng/discord-ng.log").rstrip())
     finally:
         ftp.quit()
 

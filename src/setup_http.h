@@ -1,5 +1,5 @@
 /* One-shot local setup HTTP server (port 8099) for Discord QR login + manual fallback.
- * Runs only when no valid vault.bin exists (or /data/discord_ng/reauth is present),
+ * Runs only when no valid vault.bin exists (or /data/discord-ng/reauth is present),
  * saves encrypted credentials to vault.bin, and shuts down immediately.
  */
 #ifndef SETUP_HTTP_H

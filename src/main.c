@@ -6,11 +6,11 @@
  * patches the 8 hook entry points.
  *
  * Config files on PS5:
- *   /data/discord_ng/token.txt   (ASCII token; optional "Bearer " or "raw " prefix)
- *   /data/discord_ng/mode.txt    (optional: "Bearer" or "raw"; default Bearer)
+ *   /data/discord-ng/token.txt   (ASCII token; optional "Bearer " or "raw " prefix)
+ *   /data/discord-ng/mode.txt    (optional: "Bearer" or "raw"; default Bearer)
  * Outputs:
- *   /data/discord_ng/state.txt   (PIDs, module bases, cave addresses for status.py)
- *   /data/discord_ng/discord_ng.log
+ *   /data/discord-ng/state.txt   (PIDs, module bases, cave addresses for status.py)
+ *   /data/discord-ng/discord-ng.log
  */
 #include <errno.h>
 #include <fcntl.h>
@@ -53,12 +53,12 @@ static void *go_live_http_thread(void *arg) {
     return NULL;
 }
 
-#define DATA_DIR   "/data/discord_ng"
-#define TOKEN_PATH "/data/discord_ng/token.txt"
-#define MODE_PATH  "/data/discord_ng/mode.txt"
-#define REAUTH_PATH "/data/discord_ng/reauth"
-#define PID_PATH    "/data/discord_ng/pid"
-#define STATE_PATH "/data/discord_ng/state.txt"
+#define DATA_DIR   "/data/discord-ng"
+#define TOKEN_PATH "/data/discord-ng/token.txt"
+#define MODE_PATH  "/data/discord-ng/mode.txt"
+#define REAUTH_PATH "/data/discord-ng/reauth"
+#define PID_PATH    "/data/discord-ng/pid"
+#define STATE_PATH "/data/discord-ng/state.txt"
 #define LOG_PATH   DNG_LOG_PATH
 
 /* Per-firmware verified offsets & prologue bytes */
@@ -220,6 +220,28 @@ static const struct fw_profile FW_PROFILES[] = {
         .ld_json_get      = 0x388190u, .ld_json_as_str   = 0x386440u,
         .ld_free_sized    = 0xE440u,   .ld_ws_state_off  = 0xC8u,
         .o_gw_send = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x48,0x4c,0x8b,0x3d,0xb4,0x1d,0x8b,0x00},
+    },
+    {
+        .name = "13.00", .fw_hi = 0x1300, .csus_is_dword = 0,
+        .da_check_avail = 0x7410u,  .da_get_token   = 0xAB40u,
+        .da_on_np_state = 0xF7B0u,  .da_get_link_st = 0xFD50u,
+        .da_get_csus_st = 0x101E0u, .da_get_avail   = 0x12940u,
+        .da_avail_flag  = 0x118C13u,.da_is_signin   = 0x15A80u,
+        .da_send_text   = 0x55F00u,
+        .o_geta = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x80,0x3d,0xc5,0x62,0x10,0x00,0x00,0x49,0x89,0xf6,0x48,0x89,0xfb},
+        .o_csus = {0x55,0x48,0x89,0xe5,0x48,0x83,0xec,0x40,0x80,0x3d,0x10,0x8a,0x10,0x00,0x00},
+        .mono_domain_get = 0x46520u, .mono_string_new = 0x1F000u, .mono_wbarrier = 0xCED0u,
+        .pd_token_job   = 0x212BD0u, .pd_join_start  = 0x2163B0u, .pd_on_csus    = 0x216710u,
+        .pd_get_userctx = 0x21A0B0u, .pd_str_assign  = 0x2220u,   .pd_get_sec    = 0x20EA30u,
+        .pd_canary_ptr  = 0xB62798u,
+        .o_uctx = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x48,0x83,0xec,0x20,0x4c,0x8b,0x35,0xd6,0x86,0x94,0x00},
+        .ld_max_dave      = 0xD6997u,
+        .ld_gw_send       = 0xBDFA0u,  .ld_gw_canary_ptr = 0x9BBBA8u,
+        .ld_ws_poll       = 0x3F9B50u, .ld_ws_send_text  = 0x3F95A0u,
+        .ld_on_sc         = 0x1175D0u, .ld_on_ssu        = 0x117BB0u,
+        .ld_json_get      = 0x3CFB20u, .ld_json_as_str   = 0x3CDDE0u,
+        .ld_free_sized    = 0xB890u,   .ld_ws_state_off  = 0xE8u,
+        .o_gw_send = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x48,0x4c,0x8b,0x3d,0xf4,0xdb,0x8f,0x00},
     },
     {
         .name = "13.20", .fw_hi = 0x1320, .csus_is_dword = 0,
@@ -748,6 +770,10 @@ static int install_party(pid_t party_pid, const struct fw_profile *fw,
 }
 
 int main(void) {
+    /* Seamless migration from legacy /data/discord_ng/ folder */
+    if (access(DATA_DIR, F_OK) != 0 && access("/data/discord_ng", F_OK) == 0) {
+        rename("/data/discord_ng", DATA_DIR);
+    }
     mkdir(DATA_DIR, 0700);
     chmod(DATA_DIR, 0700);
 
@@ -764,12 +790,16 @@ int main(void) {
     pf = fopen(PID_PATH, "wb");
     if (pf) { fprintf(pf, "%d\n", (int)getpid()); fclose(pf); }
 
+    /* Remove legacy log filenames from pre-26.12.2a builds */
+    unlink(DATA_DIR "/discord_ng.log");
+    unlink(DATA_DIR "/stream.log");
+
     stream_log_init(LOG_PATH);
     dlog("ps5-discord-ng %s starting...\n", DNG_VERSION_FULL);
 
     const struct fw_profile *fw = select_fw_profile();
     if (!fw) {
-        dlog("abort: unsupported firmware %#x (supported: 11.20, 12.00, 12.20, 12.40, 12.70, 13.20, 13.40, 13.42, 13.60)\n", kernel_get_fw_version());
+        dlog("abort: unsupported firmware %#x (supported: 11.20, 12.00, 12.20, 12.40, 12.70, 13.00, 13.20, 13.40, 13.42, 13.60)\n", kernel_get_fw_version());
         stream_log_close();
         return 1;
     }
