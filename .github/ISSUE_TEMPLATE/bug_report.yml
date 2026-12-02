@@ -26,8 +26,8 @@ body:
     id: version
     attributes:
       label: ps5-discord-ng Version
-      description: Shown on line 1 of `discord-ng.log` and at the bottom of `http://<ps5-ip>:8099/` (e.g. `26.12.02-beta (abc1234)`).
-      placeholder: "26.12.02-beta (abc1234)"
+      description: Shown on line 1 of `discord-ng.log` and at the bottom of `http://<ps5-ip>:8099/` (e.g. `26.12.3a (abc1234)`).
+      placeholder: "26.12.3a (abc1234)"
     validations:
       required: true
 
