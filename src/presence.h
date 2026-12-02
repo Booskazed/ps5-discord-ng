@@ -1,16 +1,20 @@
-/* Lightweight Discord Gateway v10 Rich Presence ("Playing <Game> on PlayStation 5").
- * Detects running PS5/PS4 games via sceKernelGetAppInfo + param.json / param.sfo
- * and sends OP 3 PRESENCE_UPDATE over libSceLibreSsl3 TLS WebSocket.
+/* Active PS5/PS4 game detector for Discord Rich Presence ("Playing <Game>").
+ * Zero firmware-specific offsets: uses KERN_PROC_PROC + sceKernelGetAppInfo + param.json/param.sfo.
  */
 #ifndef PRESENCE_H
 #define PRESENCE_H
 
-#include <stdint.h>
+#include <stddef.h>
 
-/* Start background Rich Presence thread. Copies token internally. Returns 0 on success. */
-int presence_start(const char *token, uint32_t raw_mode);
+#ifdef __cplusplus
+extern "C" {
+#endif
 
-/* Stop Rich Presence thread cleanly. */
-void presence_stop(void);
+/* Returns 1 if a PS5/PS4 game is running (fills tid_out & name_out), 0 if on Home. */
+int presence_detect_game(char *tid_out, size_t tid_cap, char *name_out, size_t name_cap);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

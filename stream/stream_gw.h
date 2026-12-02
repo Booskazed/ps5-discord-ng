@@ -18,6 +18,8 @@ typedef struct stream_status {
     char guild_id[32];
     char channel_id[32];
     int in_voice;
+    char game_title_id[16];
+    char game_title[128];
 
     stream_state_t state;
     int paused;

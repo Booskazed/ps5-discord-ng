@@ -1,4 +1,5 @@
 extern "C" {
+#include "presence.h"
 #include "stream_avcap.h"
 #include "stream_dave.h"
 #include "stream_gw.h"
@@ -798,8 +799,11 @@ static void *main_gw_thread(void *arg) {
         uint64_t hb_interval = 41250;
         uint64_t last_hb = now_ms();
         uint64_t last_ping = now_ms();
+        uint64_t last_pres = 0;
         int64_t last_seq = -1;
         int sent_identify = 0;
+        int got_ready = 0;
+        std::string cur_game_tid = "\x01";
 
         while (!g_quit.load()) {
             uint64_t t = now_ms();
@@ -807,6 +811,40 @@ static void *main_gw_thread(void *arg) {
                 json hb = {{"op", 1}, {"d", last_seq >= 0 ? json(last_seq) : json(nullptr)}};
                 ws_send_json(ws, hb);
                 last_hb = t;
+            }
+            if (got_ready && (last_pres == 0 || t - last_pres >= 5000)) {
+                last_pres = t;
+                char gtid[16] = {0}, gname[128] = {0};
+                presence_detect_game(gtid, sizeof(gtid), gname, sizeof(gname));
+                if (cur_game_tid != gtid) {
+                    cur_game_tid = gtid;
+                    pthread_mutex_lock(&g_mtx);
+                    snprintf(g_st.game_title_id, sizeof(g_st.game_title_id), "%s", gtid);
+                    snprintf(g_st.game_title, sizeof(g_st.game_title), "%s", gname);
+                    pthread_mutex_unlock(&g_mtx);
+
+                    json acts = json::array();
+                    if (gname[0]) {
+                        acts.push_back({
+                            {"name", std::string(gname)},
+                            {"type", 0},
+                            {"details", "Playing on PlayStation 5"},
+                            {"timestamps", {{"start", (int64_t)time(NULL) * 1000LL}}}
+                        });
+                    }
+                    json pres = {
+                        {"op", 3},
+                        {"d", {
+                            {"since", 0},
+                            {"activities", acts},
+                            {"status", "online"},
+                            {"afk", false}
+                        }}
+                    };
+                    ws_send_json(ws, pres);
+                    slog("[presence] active game: %s '%s' -> OP 3 PRESENCE_UPDATE\n",
+                         gtid[0] ? gtid : "(none)", gname[0] ? gname : "Home");
+                }
             }
 
             /* Check pending UI actions */
@@ -1078,6 +1116,8 @@ static void *main_gw_thread(void *arg) {
                                 g_st.in_voice = 1;
                             }
                             pthread_mutex_unlock(&g_mtx);
+                            got_ready = 1;
+                            last_pres = 0;
                             slog("[gw] READY user=%s (%s) sid=%.8s in_voice=%d chan=%s\n",
                                  uname.c_str(), uid.c_str(), sid.c_str(), !found_cid.empty(), found_cid.c_str());
                         } else if (evt == "VOICE_STATE_UPDATE") {

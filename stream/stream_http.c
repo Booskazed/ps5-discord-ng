@@ -147,10 +147,11 @@ static void handle_client(int cfd) {
     } else if (strcmp(path, "/api/status") == 0) {
         stream_status_t st;
         stream_gw_get_status(&st);
-        char json_buf[1024];
+        char json_buf[1280];
         int jlen = snprintf(json_buf, sizeof(json_buf),
             "{\"gw_connected\":%s,\"username\":\"%s\",\"user_id\":\"%s\","
             "\"guild_id\":\"%s\",\"channel_id\":\"%s\",\"in_voice\":%s,"
+            "\"game_title_id\":\"%s\",\"game_title\":\"%s\","
             "\"state\":\"%s\",\"paused\":%s,\"preset\":%d,\"last_error\":\"%s\","
             "\"width\":%u,\"height\":%u,\"fps\":%u,\"bitrate\":%u,"
             "\"dave_version\":%u,\"viewer_count\":%u,"
@@ -159,6 +160,7 @@ static void handle_client(int cfd) {
             "\"live_video_kbps\":%u,\"live_fps\":%u}",
             st.gw_connected ? "true" : "false", st.username, st.user_id,
             st.guild_id, st.channel_id, st.in_voice ? "true" : "false",
+            st.game_title_id, st.game_title,
             state_str(st.state), st.paused ? "true" : "false", g_preset_idx, st.last_error,
             st.width, st.height, st.fps, st.bitrate,
             (unsigned)st.dave_version, st.viewer_count,
@@ -215,6 +217,9 @@ int stream_http_run(uint16_t port, volatile int *stop_flag) {
     if (sfd < 0) return -1;
     int one = 1;
     setsockopt(sfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+#ifdef SO_REUSEPORT
+    setsockopt(sfd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof(one));
+#endif
 
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
@@ -222,7 +227,15 @@ int stream_http_run(uint16_t port, volatile int *stop_flag) {
     addr.sin_port = htons(port);
     addr.sin_addr.s_addr = INADDR_ANY;
 
-    if (bind(sfd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+    int bound = 0;
+    for (int attempt = 0; attempt < 15; attempt++) {
+        if (bind(sfd, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
+            bound = 1;
+            break;
+        }
+        usleep(100000);
+    }
+    if (!bound) {
         slog("[http] bind(:%u) failed: errno=%d\n", (unsigned)port, errno);
         close(sfd);
         return -1;
