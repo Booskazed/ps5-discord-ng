@@ -34,8 +34,12 @@ To re-authenticate later, create an empty `/data/discord_ng/reauth` file (or del
 
 ## Native Go Live Streaming
 - **Hardware-encoded H.264** (`libSceAvcap2` + `ResourceArbitrator`, up to **1080p @ 60 fps**) + **48 kHz stereo Opus** game audio (`share` ring) + full **DAVE E2EE** (`libdave` + `mlspp` + BoringSSL) and `aead_aes256_gcm_rtpsize` transport — zero PC and zero capture card required.
-- **Auto-pause on Home / privacy screens** (`OP 22 STREAM_SET_PAUSED`) with instant keyframe recovery when returning to a game.
-- **Simultaneous Game Base voice + Go Live** via the `SceDiscordDaemon` gateway bridge, plus native **Control Center Discord Voice Chat card** Options menu controls (with web control fallback on `http://<ps5-ip>:8099/`).
+- **Auto-pause on game close** (`OP 22 STREAM_SET_PAUSED`) with automatic resume and instant keyframe recovery when launching a game.
+- **Simultaneous Game Base voice + Go Live** via the `SceDiscordDaemon` gateway bridge, controlled directly from a native **Go Live** button inside the PS5 **Discord Voice Chat** panel (Start/Stop Go Live, live status + viewer count, and Stream Quality selector — with web control fallback on `http://<ps5-ip>:8099/`).
+
+| Go Live in Voice Chat Panel | Live Indicator Active |
+| :---: | :---: |
+| ![Discord Voice Chat panel — Go Live button](assets/voice-panel-go-live.png) | ![Discord Voice Chat panel — Live on Discord](assets/voice-panel-live.png) |
 
 ## Build (WSL + ps5-payload-sdk)
 
