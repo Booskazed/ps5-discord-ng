@@ -1,12 +1,30 @@
 #include "hermes_ui.h"
 #include "caves_embed.h"
-#include "hbc_deltas_embed.h"
+#include "hbc_patch.h"
 #include "stream_log.h"
 
 #include <ps5/kernel.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+
+#define AC_DST_CAP (12u * 1024u * 1024u) /* 12 MB RW buffer for dynamically rebuilt NPXS40036 */
+#define SKIP_MAX   16u
+
+/* Context offsets matching caves/hermes_cave.c */
+#define CTX_AC_DST_PTR  0x010u
+#define CTX_REQ_STATUS  0x0d0u
+#define CTX_REQ_SRC_PTR 0x0d8u
+#define CTX_REQ_SRC_SZ  0x0e0u
+#define CTX_DYN_BUILT   0x0e8u
+#define CTX_DYN_DST_SZ  0x0f0u
+#define CTX_DYN_HASH    0x0f8u
+#define CTX_SKIP_COUNT  0x110u
+#define CTX_SKIP_HASHES 0x118u
+
+static uintptr_t g_cave_addr = 0;
+static uintptr_t g_ac_dst    = 0;
 
 /* Signature bytes for libhermes-0.11.sprx runtime discovery (firmware-independent) */
 static const uint8_t SIG_EVAL_P[28] = {
@@ -31,17 +49,30 @@ static const uint8_t SIG_EPREP_M[30] = {
     1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0,1,1,1
 };
 
-/* Live React Go Live button prelude injected into NPXS40036 (rnps-action-cards) */
+/* Live React Go Live button prelude injected into NPXS40036 (rnps-action-cards).
+ * Receives (allEnvSlots, useChannelIdx) from the dynamically patched More factory
+ * and resolves React, UI lib (PopupCTA), jsx-runtime, webpack require, and
+ * AC_ALLOW_FONT_SCALING by duck-typing — zero hardcoded slot indices! */
 static const char PRELUDE_AC[] =
 "(function(){"
 "if(globalThis.__dngAC)return;globalThis.__dngAC=1;"
-"globalThis.__dngVcInit=function(refs){"
+"globalThis.__dngVcInit=function(slots,chIdx){"
 "  try{"
-"    if(globalThis.__dngGoLive)return;"
-"    var RNS=refs[0],R=RNS['default']||RNS,UI=refs[1],J=refs[2],req=refs[3];"
-"    var useChannel=refs[4]['default'],fs=(refs[5]['default']||{}).AC_ALLOW_FONT_SCALING;"
+"    if(globalThis.__dngGoLive||!slots||!slots.length)return;"
+"    var R=null,UI=null,J=null,req=null,fs=true;"
+"    var ucMod=slots[chIdx],useChannel=ucMod&&(ucMod['default']||ucMod);"
+"    for(var i=0;i<slots.length;i++){"
+"      var x=slots[i];if(!x)continue;"
+"      var d=x['default']||x;"
+"      if(!R&&d&&typeof d.useState==='function'&&typeof d.useEffect==='function'&&typeof d.useCallback==='function')R=d;"
+"      if(!UI&&x.PopupCTA)UI=x;"
+"      if(!J&&typeof x.jsx==='function')J=x;"
+"      if(!req&&typeof x==='function'&&x.c)req=x;"
+"      if(d&&typeof d.AC_ALLOW_FONT_SCALING==='boolean')fs=d.AC_ALLOW_FONT_SCALING;"
+"    }"
+"    if(!R||!UI||!J||!req||typeof useChannel!=='function')return;"
 "    var RN=null;try{RN=req(0);}catch(e){}"
-"    if(!RN||!RN.MenuListItemPS){var c=req.c||{};for(var k in c){var x=c[k]&&c[k].exports;if(x&&x.MenuListItemPS){RN=x;break;}}}"
+"    if(!RN||!RN.MenuListItemPS){var c=req.c||{};for(var k in c){var m=c[k]&&c[k].exports;if(m&&m.MenuListItemPS){RN=m;break;}}}"
 "    if(!RN||!RN.MenuListItemPS)return;"
 "    var MLI=RN.MenuListItemPS,Picker=RN.Picker,PopupCTA=UI.PopupCTA;"
 "    var Q=['720p30','720p60','1080p30','1080p60'],API='http://127.0.0.1:8099/api/';"
@@ -89,6 +120,15 @@ static const char PRELUDE_AC[] =
 "})();";
 
 static inline void put64(uint8_t *p, uint64_t v) { memcpy(p, &v, 8); }
+
+static void fmt_hash_short(const uint8_t h[20], char out[17]) {
+    static const char hex[] = "0123456789abcdef";
+    for (int i = 0; i < 8; i++) {
+        out[2 * i]     = hex[h[i] >> 4];
+        out[2 * i + 1] = hex[h[i] & 0xf];
+    }
+    out[16] = '\0';
+}
 
 static intptr_t find_unique(const uint8_t *buf, size_t n, const uint8_t *pat, const uint8_t *msk, size_t plen) {
     intptr_t found = -1;
@@ -180,34 +220,26 @@ int hermes_ui_install(pid_t shell_pid, uintptr_t gadget,
     if (cur_slot >= HB_SYM_HOOK_EVAL_JS &&
         r_read(shell_pid, (uintptr_t)(cur_slot - HB_SYM_HOOK_EVAL_JS), probe, 8) == 0 &&
         memcmp(probe, "DSCNGHB1", 8) == 0) {
-        slog("[hermes_ui] already installed at vslot=%#lx -> %#lx\n",
-             (unsigned long)vslot, (unsigned long)cur_slot);
+        g_cave_addr = (uintptr_t)(cur_slot - HB_SYM_HOOK_EVAL_JS);
+        uint64_t dst = 0;
+        if (r_read(shell_pid, g_cave_addr + CTX_AC_DST_PTR, &dst, 8) == 0) {
+            g_ac_dst = (uintptr_t)dst;
+        }
+        slog("[hermes_ui] already installed at vslot=%#lx -> %#lx (cave=%#lx ac_dst=%#lx)\n",
+             (unsigned long)vslot, (unsigned long)cur_slot,
+             (unsigned long)g_cave_addr, (unsigned long)g_ac_dst);
         return 0;
     }
 
-    /* Allocate destination buffer for rebuilt NPXS40036 (rnps-action-cards) HBC */
-    static const struct { const uint8_t *blob; size_t sz; size_t dst_len; } AC_DELTAS[] = {
-        { dng_delta_ac_1360, sizeof(dng_delta_ac_1360), (size_t)DNG_DELTA_AC_1360_DST_LEN },
-        { dng_delta_ac_1342, sizeof(dng_delta_ac_1342), (size_t)DNG_DELTA_AC_1342_DST_LEN },
-        { dng_delta_ac_1340, sizeof(dng_delta_ac_1340), (size_t)DNG_DELTA_AC_1340_DST_LEN },
-        { dng_delta_ac_1320, sizeof(dng_delta_ac_1320), (size_t)DNG_DELTA_AC_1320_DST_LEN },
-        { dng_delta_ac_1270, sizeof(dng_delta_ac_1270), (size_t)DNG_DELTA_AC_1270_DST_LEN },
-        { dng_delta_ac_1220, sizeof(dng_delta_ac_1220), (size_t)DNG_DELTA_AC_1220_DST_LEN },
-        { dng_delta_ac_1200, sizeof(dng_delta_ac_1200), (size_t)DNG_DELTA_AC_1200_DST_LEN },
-    };
-    const size_t n_deltas = sizeof(AC_DELTAS) / sizeof(AC_DELTAS[0]);
-    size_t ac_dst_len = 0;
-    for (size_t i = 0; i < n_deltas; i++) {
-        if (AC_DELTAS[i].dst_len > ac_dst_len) ac_dst_len = AC_DELTAS[i].dst_len;
-    }
-    uintptr_t ac_dst = r_mmap(shell_pid, gadget, (ac_dst_len + 0xfffu) & ~0xfffu);
+    /* Pre-allocate 12 MB RW buffer for dynamically rebuilt NPXS40036 HBC */
+    uintptr_t ac_dst = r_mmap(shell_pid, gadget, AC_DST_CAP);
     if (!ac_dst) {
-        slog("[hermes_ui] failed to mmap HBC dst buffer\n");
+        slog("[hermes_ui] failed to mmap 12 MB HBC dst buffer\n");
         return -1;
     }
 
-    /* Pack cave + prelude + chained NPXS40036 deltas into one RWX cave (0x6000 bytes) */
-    const size_t cave_sz = 0x6000u;
+    /* Pack cave + JS prelude into one RWX cave (0x2000 bytes) */
+    const size_t cave_sz = 0x2000u;
     uintptr_t cave = r_mmap(shell_pid, gadget, cave_sz);
     if (!cave) return -1;
 
@@ -215,33 +247,16 @@ int hermes_ui_install(pid_t shell_pid, uintptr_t gadget,
     if (!img) return -1;
     memcpy(img, hermes_cave_bin, sizeof(hermes_cave_bin));
 
-    /* Layout after cave code (at 0x1000): PRELUDE_AC + aligned delta blobs */
-    size_t off = 0x1000u;
-    size_t pre_ac_off = off;
+    /* JS prelude at 0x1000 */
+    size_t pre_ac_off = 0x1000u;
     size_t pre_ac_len = sizeof(PRELUDE_AC) - 1;
+    if (pre_ac_off + pre_ac_len + 1 > cave_sz) { free(img); return -1; }
     memcpy(img + pre_ac_off, PRELUDE_AC, pre_ac_len + 1);
-    off = (off + pre_ac_len + 1 + 15u) & ~15u;
-
-    size_t d_offs[8] = {0};
-    for (size_t i = 0; i < n_deltas; i++) {
-        d_offs[i] = off;
-        if (off + AC_DELTAS[i].sz > cave_sz) { free(img); return -1; }
-        memcpy(img + off, AC_DELTAS[i].blob, AC_DELTAS[i].sz);
-        off = (off + AC_DELTAS[i].sz + 15u) & ~15u;
-    }
-
-    /* Wire delta dst pointers, built=0, kind=1 (AC), and next chain */
-    for (size_t i = 0; i < n_deltas; i++) {
-        put64(img + d_offs[i] + 8,  ac_dst);
-        put64(img + d_offs[i] + 24, 0);
-        put64(img + d_offs[i] + 72, (i + 1 < n_deltas) ? (cave + d_offs[i + 1]) : 0ULL);
-        img[d_offs[i] + 80] = 1;
-    }
 
     /* Fill hermes_ctx header (matches caves/hermes_cave.c offsets!) */
     memcpy(img + 0x00, "DSCNGHB1", 8);
     put64(img + 0x08, cur_slot);
-    put64(img + 0x10, cave + d_offs[0]);
+    put64(img + CTX_AC_DST_PTR, ac_dst);
 
     /* buf_vt[4] at 0x30 */
     put64(img + 0x30, cave + HB_SYM_DNG_BUF_DTOR);
@@ -254,21 +269,21 @@ int hermes_ui_install(pid_t shell_pid, uintptr_t gadget,
     put64(img + 0x58, 0x40000000ULL);
     put64(img + 0x60, 0x40000000ULL);
 
-    /* ac_buf (0x90) + ac_sh (0xa8) */
+    /* ac_buf (0x68) + ac_sh (0x80) */
+    put64(img + 0x68, cave + 0x30);
+    put64(img + 0x80, cave + 0x68);
+    put64(img + 0x88, cave + 0x50);
+
+    /* pre_ac_buf (0x90) + pre_ac_sh (0xa8) */
     put64(img + 0x90, cave + 0x30);
+    put64(img + 0x98, pre_ac_len);
+    put64(img + 0xa0, cave + pre_ac_off);
     put64(img + 0xa8, cave + 0x90);
     put64(img + 0xb0, cave + 0x50);
 
-    /* pre_ac_buf (0xe0) + pre_ac_sh (0xf8) */
-    put64(img + 0xe0, cave + 0x30);
-    put64(img + 0xe8, pre_ac_len);
-    put64(img + 0xf0, cave + pre_ac_off);
-    put64(img + 0xf8, cave + 0xe0);
-    put64(img + 0x100, cave + 0x50);
-
-    /* url_str at 0x108: libc++ SSO string "dng" */
-    img[0x108] = (uint8_t)(3u << 1);
-    img[0x109] = 'd'; img[0x10a] = 'n'; img[0x10b] = 'g';
+    /* url_str at 0xb8: libc++ SSO string "dng" */
+    img[0xb8] = (uint8_t)(3u << 1);
+    img[0xb9] = 'd'; img[0xba] = 'n'; img[0xbb] = 'g';
 
     if (r_write(shell_pid, cave, img, cave_sz) != 0) {
         free(img);
@@ -288,7 +303,95 @@ int hermes_ui_install(pid_t shell_pid, uintptr_t gadget,
         return -1;
     }
 
-    slog("[hermes_ui] INSTALLED chainable Hermes hook vslot=%#lx -> %#lx (chained=%#lx)\n",
-         (unsigned long)vslot, (unsigned long)new_slot, (unsigned long)cur_slot);
+    g_cave_addr = cave;
+    g_ac_dst    = ac_dst;
+    slog("[hermes_ui] INSTALLED dynamic Hermes hook vslot=%#lx -> %#lx (chained=%#lx, ac_dst=%#lx)\n",
+         (unsigned long)vslot, (unsigned long)new_slot, (unsigned long)cur_slot, (unsigned long)ac_dst);
     return 0;
+}
+
+static void add_skip_hash(pid_t shell_pid, fn_remote_read_t r_read, fn_remote_write_t r_write,
+                          const uint8_t shash[20]) {
+    uint32_t cnt = 0;
+    if (r_read(shell_pid, g_cave_addr + CTX_SKIP_COUNT, &cnt, 4) != 0) return;
+    if (cnt >= SKIP_MAX) return;
+    r_write(shell_pid, g_cave_addr + CTX_SKIP_HASHES + cnt * 20u, shash, 20);
+    cnt++;
+    r_write(shell_pid, g_cave_addr + CTX_SKIP_COUNT, &cnt, 4);
+}
+
+void hermes_ui_poll(pid_t shell_pid, fn_remote_read_t r_read, fn_remote_write_t r_write) {
+    if (!g_cave_addr || !g_ac_dst) return;
+
+    uint64_t req_hdr[3] = {0};
+    if (r_read(shell_pid, g_cave_addr + CTX_REQ_STATUS, req_hdr, sizeof(req_hdr)) != 0) return;
+    if (req_hdr[0] != 1) return; /* Not pending */
+
+    uintptr_t src_ptr = (uintptr_t)req_hdr[1];
+    size_t    src_sz  = (size_t)req_hdr[2];
+    uint64_t  reply   = 3; /* Default: skip */
+
+    uint8_t hbc_hdr[128];
+    if (src_ptr && src_sz >= 148 && r_read(shell_pid, src_ptr, hbc_hdr, sizeof(hbc_hdr)) == 0) {
+        uint32_t flen = (uint32_t)hbc_hdr[32] | ((uint32_t)hbc_hdr[33] << 8) |
+                        ((uint32_t)hbc_hdr[34] << 16) | ((uint32_t)hbc_hdr[35] << 24);
+        const uint8_t *shash = hbc_hdr + 12;
+        char hstr[17];
+        fmt_hash_short(shash, hstr);
+
+        if (flen >= 148 && flen <= src_sz && flen <= 24u * 1024u * 1024u) {
+            uint8_t *src = (uint8_t *)malloc(flen);
+            if (src) {
+                int rd_ok = 1;
+                for (size_t o = 0; o < flen; ) {
+                    size_t chunk = flen - o;
+                    if (chunk > 0x100000u) chunk = 0x100000u;
+                    if (r_read(shell_pid, src_ptr + o, src + o, chunk) != 0) { rd_ok = 0; break; }
+                    o += chunk;
+                }
+                if (rd_ok) {
+                    uint8_t *patched = NULL;
+                    size_t patched_len = 0;
+                    char msg[160] = {0};
+                    int rc = hbc_patch_voice_chat(src, flen, &patched, &patched_len, msg, sizeof(msg));
+                    if (rc == 1 && patched && patched_len <= AC_DST_CAP) {
+                        int wr_ok = 1;
+                        for (size_t o = 0; o < patched_len; ) {
+                            size_t chunk = patched_len - o;
+                            if (chunk > 0x100000u) chunk = 0x100000u;
+                            if (r_write(shell_pid, g_ac_dst + o, patched + o, chunk) != 0) { wr_ok = 0; break; }
+                            o += chunk;
+                        }
+                        if (wr_ok) {
+                            uint64_t one = 1, dsz = (uint64_t)patched_len;
+                            r_write(shell_pid, g_cave_addr + CTX_DYN_HASH, shash, 20);
+                            r_write(shell_pid, g_cave_addr + CTX_DYN_DST_SZ, &dsz, 8);
+                            r_write(shell_pid, g_cave_addr + CTX_DYN_BUILT, &one, 8);
+                            reply = 2; /* READY */
+                            slog("[hermes_ui] DYNAMICALLY PATCHED NPXS40036 (hash=%s, src=%u, %s)\n",
+                                 hstr, flen, msg);
+                        } else {
+                            slog("[hermes_ui] FAIL write patched HBC to ac_dst (hash=%s)\n", hstr);
+                        }
+                    } else if (rc == 0) {
+                        add_skip_hash(shell_pid, r_read, r_write, shash);
+                        slog("[hermes_ui] skipped non-AC HBC (hash=%s, len=%u)\n", hstr, flen);
+                    } else {
+                        add_skip_hash(shell_pid, r_read, r_write, shash);
+                        slog("[hermes_ui] WARN: NPXS40036 dynamic patch failed (hash=%s, len=%u): %s\n",
+                             hstr, flen, msg);
+                    }
+                    free(patched);
+                } else {
+                    slog("[hermes_ui] FAIL read HBC from SceShellUI @%#lx (len=%u)\n",
+                         (unsigned long)src_ptr, flen);
+                }
+                free(src);
+            }
+        } else {
+            add_skip_hash(shell_pid, r_read, r_write, shash);
+        }
+    }
+
+    r_write(shell_pid, g_cave_addr + CTX_REQ_STATUS, &reply, 8);
 }

@@ -24,7 +24,7 @@ CXXFLAGS="-Wall -Wextra -O2 -std=c++17 -I$HERE -I$STREAM -I$PREFIX/include"
 
 OBJS=()
 
-for f in main libressl_dyn vault remote_auth qr_svg setup_http presence hermes_ui; do
+for f in main libressl_dyn vault remote_auth qr_svg setup_http presence hbc_patch hermes_ui; do
     "$CC" $CFLAGS -c "$HERE/$f.c" -o "$BUILD/$f.o"
     OBJS+=("$BUILD/$f.o")
 done
