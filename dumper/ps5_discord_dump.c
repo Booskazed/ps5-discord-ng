@@ -330,7 +330,7 @@ static uint8_t *dump_npxs40036_from_shellui(size_t *out_len) {
         uint64_t start = kve->kve_start;
         uint64_t end   = kve->kve_end;
         uint64_t rsz   = (end > start) ? (end - start) : 0;
-        if ((kve->kve_protection & KVME_PROT_READ) && rsz >= 0x200000ULL && rsz <= 0x8000000ULL) {
+        if ((kve->kve_protection & KVME_PROT_READ) && rsz >= 0x200000ULL && rsz <= 0x80000000ULL) {
             for (uint64_t pos = start; pos < end && !result; pos += CHUNK) {
                 size_t n = (end - pos > CHUNK) ? CHUNK : (size_t)(end - pos);
                 if (mdbg_copyout(pid, (intptr_t)pos, tmp, n) != 0) continue;
@@ -343,7 +343,7 @@ static uint8_t *dump_npxs40036_from_shellui(size_t *out_len) {
                         uint32_t ver = 0, flen = 0;
                         memcpy(&ver, hdr + 8, 4);
                         memcpy(&flen, hdr + 32, 4);
-                        if (ver == 89 && flen >= 0x200000u && flen <= 0x1400000u && haddr + flen <= end) {
+                        if (ver >= 70 && ver <= 120 && flen >= 0x200000u && flen <= 0x1400000u && haddr + flen <= end) {
                             uint8_t *hbc = (uint8_t *)malloc(flen);
                             if (hbc) {
                                 int ok = 1;
@@ -352,6 +352,7 @@ static uint8_t *dump_npxs40036_from_shellui(size_t *out_len) {
                                     if (mdbg_copyout(pid, (intptr_t)(haddr + o), hbc + o, cn) != 0) { ok = 0; break; }
                                 }
                                 if (ok &&
+                                    !mem_find(hbc, flen, "__dngVcInit", 11) &&
                                     mem_find(hbc, flen, "RealTimeCommunicationCard", 25) &&
                                     mem_find(hbc, flen, "exit-party-cta-button", 21) &&
                                     mem_find(hbc, flen, "option-cta-button", 17)) {
