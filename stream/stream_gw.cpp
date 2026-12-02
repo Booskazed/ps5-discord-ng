@@ -152,6 +152,7 @@ static int g_want_stream = 0;
 static int g_want_stop = 0;
 static int g_waiting_voice_claim = 0;
 static int g_use_bridge = 0;
+static uint64_t g_connect_start_ms = 0;
 static stream_avcap_cfg_t g_req_cfg = { 1280, 720, 30, 5000000, 128000 };
 
 /* ---- SceDiscordDaemon (libdiscord.sprx) bridge cave layout ---- */
@@ -835,6 +836,7 @@ static void *main_gw_thread(void *arg) {
                 g_have_stream_create = 0;
                 g_have_stream_server = 0;
                 g_st.state = STREAM_STATE_CONNECTING;
+                g_connect_start_ms = t;
                 g_st.last_error[0] = '\0';
                 g_st.video_frames = 0;
                 g_st.video_keyframes = 0;
@@ -852,6 +854,12 @@ static void *main_gw_thread(void *arg) {
                     use_bridge_now = 1;
                     g_waiting_voice_claim = 0;
                     do_create = 1;
+                } else if (g_voice_session_id != g_session_id && g_dd_pid > 0) {
+                    /* SceDiscordDaemon is active — never send OP 4 voice-claim (which would kick PS5 out of voice!) */
+                    slog("[gw] daemon bridge armed (pid=%d) but gw_ws not captured yet — aborting start to keep voice alive\n", (int)g_dd_pid);
+                    g_use_bridge = 0;
+                    g_st.state = STREAM_STATE_IDLE;
+                    snprintf(g_st.last_error, sizeof(g_st.last_error), "voice bridge warming up, retry");
                 } else if (g_voice_session_id != g_session_id) {
                     g_use_bridge = 0;
                     use_bridge_now = 0;
@@ -863,6 +871,14 @@ static void *main_gw_thread(void *arg) {
                     g_waiting_voice_claim = 0;
                     do_create = 1;
                 }
+            }
+            if (g_st.state == STREAM_STATE_CONNECTING && !g_stream_thr_running &&
+                g_connect_start_ms > 0 && t - g_connect_start_ms >= 15000) {
+                slog("[gw] connect timed out after 15s -> resetting to idle\n");
+                g_st.state = STREAM_STATE_IDLE;
+                g_connect_start_ms = 0;
+                g_waiting_voice_claim = 0;
+                snprintf(g_st.last_error, sizeof(g_st.last_error), "connect timeout");
             }
             if (g_use_bridge && !g_stream_thr_running) {
                 dd_bridge_ctx bctx;
@@ -952,6 +968,15 @@ static void *main_gw_thread(void *arg) {
                              (unsigned long long)bctx.cnt_ws_poll,
                              (unsigned long long)bctx.cnt_cmd_sent,
                              bctx.cmd_ready, bctx.sc_seq, bctx.ssu_seq);
+                    }
+                    if (brc != 0) {
+                        pthread_mutex_lock(&g_mtx);
+                        if (g_st.state == STREAM_STATE_CONNECTING && !g_stream_thr_running) {
+                            g_st.state = STREAM_STATE_IDLE;
+                            g_connect_start_ms = 0;
+                            snprintf(g_st.last_error, sizeof(g_st.last_error), "bridge write failed, retry");
+                        }
+                        pthread_mutex_unlock(&g_mtx);
                     }
                 } else {
                     ws_send_json(ws, sc);

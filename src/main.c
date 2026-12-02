@@ -224,15 +224,28 @@ static int remote_write_d(pid_t pid, uintptr_t a, const void *s, size_t l) {
     return sys_ptrace(PT_IO, pid, (caddr_t)&iod, 0);
 }
 
+static pthread_mutex_t g_ptrace_mtx = PTHREAD_MUTEX_INITIALIZER;
+
 /* Thread-safe brief attach + PT_IO write + detach for stream bridge commands */
 int ps5_bridge_write(pid_t pid, uintptr_t addr, const void *buf, size_t len) {
-    if (sys_ptrace(PT_ATTACH, pid, 0, 0) != 0) return -1;
-    if (waitpid(pid, 0, 0) == -1) {
+    pthread_mutex_lock(&g_ptrace_mtx);
+    int rc = -1;
+    for (int attempt = 0; attempt < 5; attempt++) {
+        if (sys_ptrace(PT_ATTACH, pid, 0, 0) != 0) {
+            usleep(25000);
+            continue;
+        }
+        if (waitpid(pid, 0, 0) == -1) {
+            sys_ptrace(PT_DETACH, pid, 0, 0);
+            usleep(25000);
+            continue;
+        }
+        rc = remote_write_d(pid, addr, buf, len);
         sys_ptrace(PT_DETACH, pid, 0, 0);
-        return -1;
+        if (rc == 0) break;
+        usleep(25000);
     }
-    int rc = remote_write_d(pid, addr, buf, len);
-    sys_ptrace(PT_DETACH, pid, 0, 0);
+    pthread_mutex_unlock(&g_ptrace_mtx);
     return rc;
 }
 
@@ -667,76 +680,94 @@ int main(void) {
                         int need_dave = (memcmp(cur, dave_orig, 6) == 0);
                         int already_dave = (memcmp(cur, dave_patch, 6) == 0);
                         if (need_dave || already_dave) {
-                            if (!sys_ptrace(PT_ATTACH, dd_pid, 0, 0) && waitpid(dd_pid, 0, 0) != -1) {
-                                if (need_dave) {
-                                    uintptr_t page = target & ~(uintptr_t)0x3fff;
-                                    if (kernel_mprotect(dd_pid, (intptr_t)page, 0x4000, PROT_READ | PROT_WRITE | PROT_EXEC) == 0) {
-                                        int wr = remote_write_d(dd_pid, target, dave_patch, 6);
-                                        kernel_mprotect(dd_pid, (intptr_t)page, 0x4000, PROT_READ | PROT_EXEC);
-                                        if (wr == 0) dlog("DAVE patched libdiscord.sprx @%#lx (+0xd6997)\n", (unsigned long)ld_base);
+                            uint8_t gw_cur[20] = {0};
+                            int got_gw = (remote_read(dd_pid, ld_base + 0xbdfa0u, gw_cur, sizeof(gw_cur)) == 0);
+                            int need_cave = (got_gw && memcmp(gw_cur, o_gw_send, sizeof(o_gw_send)) == 0);
+
+                            /* Fast path: already DAVE-patched AND cave already hooked — recover cave addr without PT_ATTACH! */
+                            if (!need_dave && !need_cave && got_gw && gw_cur[0] == 0xff && gw_cur[1] == 0x25) {
+                                uint64_t jmp_tgt = 0;
+                                memcpy(&jmp_tgt, gw_cur + 6, 8);
+                                if (jmp_tgt >= DD_SYM_HOOK_GW_SEND) {
+                                    uintptr_t existing_cave = (uintptr_t)(jmp_tgt - DD_SYM_HOOK_GW_SEND);
+                                    uint8_t magic[8] = {0};
+                                    if (remote_read(dd_pid, existing_cave, magic, 8) == 0 &&
+                                        memcmp(magic, "DSCNGDD1", 8) == 0) {
+                                        stream_gw_set_daemon_bridge(dd_pid, (uint64_t)existing_cave);
+                                        dlog("Re-attached existing SceDiscordDaemon bridge cave @%#lx\n", (unsigned long)existing_cave);
+                                        last_ld_base = ld_base;
                                     }
                                 }
-
-                                /* Install discord_cave for simultaneous Game Base voice + Go Live */
-                                uint8_t gw_cur[20] = {0};
-                                if (remote_read(dd_pid, ld_base + 0xbdfa0u, gw_cur, sizeof(gw_cur)) == 0 &&
-                                    memcmp(gw_cur, o_gw_send, sizeof(o_gw_send)) == 0) {
-                                    uintptr_t g = gadget_of(dd_pid);
-                                    uintptr_t dd_cave = g ? remote_mmap_rwx(dd_pid, g, DD_CAVE_SIZE) : 0;
-                                    if (dd_cave) {
-                                        uint8_t *img = calloc(1, DD_CAVE_SIZE);
-                                        if (img) {
-                                            memcpy(img, discord_cave_bin, sizeof(discord_cave_bin));
-
-                                            /* Trampoline 1: GatewaySocket::Send (0xbdfa0, 20 bytes; reloc canary ptr 0x9bbba8) */
-                                            uint8_t *tg = img + TRAMP_DD_GWSEND_OFF;
-                                            memcpy(tg, o_gw_send, 13); tg += 13;
-                                            *tg++ = 0x49; *tg++ = 0xbf; put64(tg, ld_base + 0x9bbba8u); tg += 8;
-                                            *tg++ = 0x4d; *tg++ = 0x8b; *tg++ = 0x3f;
-                                            make_abs_jmp14(tg, ld_base + 0xbdfb4u, 14);
-
-                                            /* Trampoline 2: WebSocket::Poll (0x3f9b50, 17 clean bytes) */
-                                            uint8_t *tp = img + TRAMP_DD_WSPOLL_OFF;
-                                            memcpy(tp, o_ws_poll, 17); tp += 17;
-                                            make_abs_jmp14(tp, ld_base + 0x3f9b61u, 14);
-
-                                            memcpy(img + 0x00, "DSCNGDD1", 8);
-                                            put64(img + 0x08, ld_base);
-                                            put64(img + 0x10, dd_cave + TRAMP_DD_GWSEND_OFF);
-                                            put64(img + 0x18, dd_cave + TRAMP_DD_WSPOLL_OFF);
-                                            put64(img + 0x20, ld_base + 0x3f95a0u);
-                                            put64(img + 0x28, ld_base + 0x3cfb20u);
-                                            put64(img + 0x30, ld_base + 0x3cdde0u);
-                                            put64(img + 0x38, ld_base + 0xb890u);
-
-                                            if (remote_write_d(dd_pid, dd_cave, img, DD_CAVE_SIZE) == 0) {
-                                                patch_fn(dd_pid, ld_base + 0xbdfa0u,  o_gw_send, 20, dd_cave + DD_SYM_HOOK_GW_SEND,                 "ld_gw_send");
-                                                patch_fn(dd_pid, ld_base + 0x3f9b50u, o_ws_poll, 17, dd_cave + DD_SYM_HOOK_WS_POLL,                 "ld_ws_poll");
-                                                patch_fn(dd_pid, ld_base + 0x1175d0u, o_on_sc,   20, dd_cave + DD_SYM_HOOK_ON_STREAM_CREATE,        "ld_on_sc");
-                                                patch_fn(dd_pid, ld_base + 0x117bb0u, o_on_ssu,  16, dd_cave + DD_SYM_HOOK_ON_STREAM_SERVER_UPDATE, "ld_on_ssu");
-                                                stream_gw_set_daemon_bridge(dd_pid, (uint64_t)dd_cave);
-                                                dlog("Installed SceDiscordDaemon Go Live bridge cave @%#lx\n", (unsigned long)dd_cave);
-                                            }
-                                            free(img);
+                            } else if (need_dave || need_cave) {
+                                if (!sys_ptrace(PT_ATTACH, dd_pid, 0, 0) && waitpid(dd_pid, 0, 0) != -1) {
+                                    if (need_dave) {
+                                        uintptr_t page = target & ~(uintptr_t)0x3fff;
+                                        if (kernel_mprotect(dd_pid, (intptr_t)page, 0x4000, PROT_READ | PROT_WRITE | PROT_EXEC) == 0) {
+                                            int wr = remote_write_d(dd_pid, target, dave_patch, 6);
+                                            kernel_mprotect(dd_pid, (intptr_t)page, 0x4000, PROT_READ | PROT_EXEC);
+                                            if (wr == 0) dlog("DAVE patched libdiscord.sprx @%#lx (+0xd6997)\n", (unsigned long)ld_base);
                                         }
                                     }
-                                }
 
-                                sys_ptrace(PT_DETACH, dd_pid, 0, 0);
-                                last_ld_base = ld_base;
+                                    /* Install discord_cave for simultaneous Game Base voice + Go Live */
+                                    if (need_cave) {
+                                        uintptr_t g = gadget_of(dd_pid);
+                                        uintptr_t dd_cave = g ? remote_mmap_rwx(dd_pid, g, DD_CAVE_SIZE) : 0;
+                                        if (dd_cave) {
+                                            uint8_t *img = calloc(1, DD_CAVE_SIZE);
+                                            if (img) {
+                                                memcpy(img, discord_cave_bin, sizeof(discord_cave_bin));
+
+                                                /* Trampoline 1: GatewaySocket::Send (0xbdfa0, 20 bytes; reloc canary ptr 0x9bbba8) */
+                                                uint8_t *tg = img + TRAMP_DD_GWSEND_OFF;
+                                                memcpy(tg, o_gw_send, 13); tg += 13;
+                                                *tg++ = 0x49; *tg++ = 0xbf; put64(tg, ld_base + 0x9bbba8u); tg += 8;
+                                                *tg++ = 0x4d; *tg++ = 0x8b; *tg++ = 0x3f;
+                                                make_abs_jmp14(tg, ld_base + 0xbdfb4u, 14);
+
+                                                /* Trampoline 2: WebSocket::Poll (0x3f9b50, 17 clean bytes) */
+                                                uint8_t *tp = img + TRAMP_DD_WSPOLL_OFF;
+                                                memcpy(tp, o_ws_poll, 17); tp += 17;
+                                                make_abs_jmp14(tp, ld_base + 0x3f9b61u, 14);
+
+                                                memcpy(img + 0x00, "DSCNGDD1", 8);
+                                                put64(img + 0x08, ld_base);
+                                                put64(img + 0x10, dd_cave + TRAMP_DD_GWSEND_OFF);
+                                                put64(img + 0x18, dd_cave + TRAMP_DD_WSPOLL_OFF);
+                                                put64(img + 0x20, ld_base + 0x3f95a0u);
+                                                put64(img + 0x28, ld_base + 0x3cfb20u);
+                                                put64(img + 0x30, ld_base + 0x3cdde0u);
+                                                put64(img + 0x38, ld_base + 0xb890u);
+
+                                                if (remote_write_d(dd_pid, dd_cave, img, DD_CAVE_SIZE) == 0) {
+                                                    patch_fn(dd_pid, ld_base + 0xbdfa0u,  o_gw_send, 20, dd_cave + DD_SYM_HOOK_GW_SEND,                 "ld_gw_send");
+                                                    patch_fn(dd_pid, ld_base + 0x3f9b50u, o_ws_poll, 17, dd_cave + DD_SYM_HOOK_WS_POLL,                 "ld_ws_poll");
+                                                    patch_fn(dd_pid, ld_base + 0x1175d0u, o_on_sc,   20, dd_cave + DD_SYM_HOOK_ON_STREAM_CREATE,        "ld_on_sc");
+                                                    patch_fn(dd_pid, ld_base + 0x117bb0u, o_on_ssu,  16, dd_cave + DD_SYM_HOOK_ON_STREAM_SERVER_UPDATE, "ld_on_ssu");
+                                                    stream_gw_set_daemon_bridge(dd_pid, (uint64_t)dd_cave);
+                                                    dlog("Installed SceDiscordDaemon Go Live bridge cave @%#lx\n", (unsigned long)dd_cave);
+                                                }
+                                                free(img);
+                                            }
+                                        }
+                                    }
+
+                                    sys_ptrace(PT_DETACH, dd_pid, 0, 0);
+                                    last_ld_base = ld_base;
+                                }
                             }
                         }
                     }
                 }
             } else {
-                if (last_ld_base != 0 && ++ld_miss_cnt >= 5) {
+                if (last_ld_base != 0 && ++ld_miss_cnt >= 30) {
                     stream_gw_set_daemon_bridge(0, 0);
                     last_ld_base = 0; /* unloaded between calls */
                     ld_miss_cnt = 0;
                 }
             }
         }
-        usleep(150000);
+        usleep(25000);
     }
 
 done:

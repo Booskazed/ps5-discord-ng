@@ -31,49 +31,60 @@ static const uint8_t SIG_EPREP_M[30] = {
     1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0,1,1,1
 };
 
-/* Tiny JS prelude injected into NPXS40003 (rnps-control-center) */
-static const char PRELUDE_CC[] =
-"(function(){"
-"if(globalThis.__dngCC)return;globalThis.__dngCC=1;"
-"globalThis.__dngState={state:'idle',paused:false,preset:3};"
-"var P=['720p30','720p60','1080p30','1080p60'];"
-"function poll(){"
-"  try{fetch('http://127.0.0.1:8099/api/status').then(function(r){return r.json();})"
-"    .then(function(s){if(s&&s.state)globalThis.__dngState=s;}).catch(function(){});}catch(e){}"
-"}"
-"try{setInterval(poll,2500);poll();}catch(e){}"
-"globalThis.__dngPatchCard=function(card,ctype){"
-"  try{"
-"    if(ctype!=='DISCORD'||!card||!Array.isArray(card.cardMenu))return;"
-"    var st=globalThis.__dngState||{state:'idle',paused:false,preset:3};"
-"    var live=(st.state==='live'||st.state==='connecting');"
-"    var q=P[st.preset]||P[3];"
-"    var lbl=live?(st.paused?'Stop Go Live (Paused)':'Stop Go Live'):'Go Live';"
-"    card.cardMenu.unshift("
-"      {value:{action:'ac-real-time-communication-discord-go-live',params:{}},label:lbl,description:'Discord '+q,disabled:false},"
-"      {value:{action:'ac-real-time-communication-discord-quality',params:{}},label:'Stream Quality',description:q,disabled:live}"
-"    );"
-"    if(live&&card.message){card.message.metaDataDescription1=st.paused?'Go Live Paused':('LIVE \u00b7 '+q);}"
-"  }catch(e){}"
-"};"
-"})();";
-
-/* Tiny JS prelude injected into NPXS40036 (rnps-action-cards) */
+/* Live React Go Live button prelude injected into NPXS40036 (rnps-action-cards) */
 static const char PRELUDE_AC[] =
 "(function(){"
 "if(globalThis.__dngAC)return;globalThis.__dngAC=1;"
-"globalThis.__dngHandleAction=function(action,params){"
+"globalThis.__dngVcInit=function(refs){"
 "  try{"
-"    if(action==='ac-real-time-communication-discord-go-live'){"
-"      fetch('http://127.0.0.1:8099/api/toggle',{method:'POST'}).catch(function(){});"
-"      return true;"
+"    if(globalThis.__dngGoLive)return;"
+"    var RNS=refs[0],R=RNS['default']||RNS,UI=refs[1],J=refs[2],req=refs[3];"
+"    var useChannel=refs[4]['default'],fs=(refs[5]['default']||{}).AC_ALLOW_FONT_SCALING;"
+"    var RN=null;try{RN=req(0);}catch(e){}"
+"    if(!RN||!RN.MenuListItemPS){var c=req.c||{};for(var k in c){var x=c[k]&&c[k].exports;if(x&&x.MenuListItemPS){RN=x;break;}}}"
+"    if(!RN||!RN.MenuListItemPS)return;"
+"    var MLI=RN.MenuListItemPS,Picker=RN.Picker,PopupCTA=UI.PopupCTA;"
+"    var Q=['720p30','720p60','1080p30','1080p60'],API='http://127.0.0.1:8099/api/';"
+"    function useStatus(){"
+"      var s=R.useState(globalThis.__dngState||{state:'idle',paused:false,preset:3});"
+"      var refresh=R.useCallback(function(){"
+"        fetch(API+'status').then(function(r){return r.json();})"
+"          .then(function(j){if(j&&j.state){globalThis.__dngState=j;s[1](j);}}).catch(function(){});"
+"      },[]);"
+"      R.useEffect(function(){refresh();var t=setInterval(refresh,2000);return function(){clearInterval(t);};},[refresh]);"
+"      return [s[0],refresh];"
 "    }"
-"    if(action==='ac-real-time-communication-discord-quality'){"
-"      fetch('http://127.0.0.1:8099/api/preset',{method:'POST'}).catch(function(){});"
-"      return true;"
+"    function post(p,done){fetch(API+p,{method:'POST'}).then(function(){done();setTimeout(done,450);},done);}"
+"    function DngGoLive(p){"
+"      var ch=useChannel(),st=useStatus(),s=st[0],refresh=st[1];"
+"      if(!ch||ch.channelType!=='DISCORD'||!ch.isChannelActive)return null;"
+"      var live=(s.state==='live'||s.state==='connecting'),q=Q[s.preset]||Q[3];"
+"      var vc=(typeof s.viewer_count==='number')?s.viewer_count:null;"
+"      var status=s.state==='live'?((s.paused?'Paused':'\u25cf LIVE')+' \u00b7 '+q+(vc!==null?' \u00b7 '+vc+(vc===1?' viewer':' viewers'):''))"
+"                :s.state==='connecting'?'Connecting\u2026':'Not streaming';"
+"      var items=["
+"        J.jsx(MLI.Button,{label:live?'Stop Go Live':'Go Live',icon:live?'share_screen_stop':'broadcast_live',"
+"          testID:'dng-go-live-toggle',allowFontScaling:fs,onPress:function(){post('toggle',refresh);}},'toggle'),"
+"        J.jsx(MLI.Button,{label:status,disabled:true,testID:'dng-go-live-status',allowFontScaling:fs},'status'),"
+"        J.jsx(MLI.Dropdown,{label:'Stream Quality',value:s.preset,disabled:live,testID:'dng-go-live-quality',allowFontScaling:fs,"
+"          onValueChange:function(v){post('preset?i='+v,refresh);},"
+"          children:Q.map(function(t,i){return J.jsx(Picker.Item,{label:t,value:i,testID:'dng-quality-'+t},t);})},'quality')"
+"      ];"
+"      return J.jsx(PopupCTA,{style:p.style,icon:'share_screen',indicatorIcon:live?'active':'none',"
+"        testID:'dng-go-live-cta-button',accessibilityLabel:'Discord Go Live',"
+"        accessibilityLabelOnOpen:'Discord Go Live options',items:items,onOpen:refresh,"
+"        tooltipProps:{allowFontScaling:fs,tooltip:{text:live?'Live on Discord':'Go Live',mode:'dark',"
+"          tooltipPosition:'bottom',horizontalCollision:'fit',accessibilitySpeakable:false}}});"
 "    }"
+"    globalThis.__dngGoLive=DngGoLive;"
 "  }catch(e){}"
-"  return false;"
+"};"
+"globalThis.__dngVcButtons=function(b,channelType){"
+"  try{"
+"    if(channelType!=='DISCORD'||!globalThis.__dngGoLive||!b||!b.length)return;"
+"    var i=b.length-1;if(!b[i]||b[i].key!=='more')i=b.length;"
+"    b.splice(i,0,{Component:globalThis.__dngGoLive,key:'dng-go-live'});"
+"  }catch(e){}"
 "};"
 "})();";
 
@@ -174,19 +185,16 @@ int hermes_ui_install(pid_t shell_pid, uintptr_t gadget,
         return 0;
     }
 
-    /* Allocate destination buffers for rebuilt NPXS40003 (CC) and NPXS40036 (AC) HBCs */
-    size_t cc_dst_len = (DNG_DELTA_CC_1360_DST_LEN > DNG_DELTA_CC_1320_DST_LEN)
-                        ? (size_t)DNG_DELTA_CC_1360_DST_LEN : (size_t)DNG_DELTA_CC_1320_DST_LEN;
+    /* Allocate destination buffer for rebuilt NPXS40036 (rnps-action-cards) HBC */
     size_t ac_dst_len = (DNG_DELTA_AC_1360_DST_LEN > DNG_DELTA_AC_1320_DST_LEN)
                         ? (size_t)DNG_DELTA_AC_1360_DST_LEN : (size_t)DNG_DELTA_AC_1320_DST_LEN;
-    uintptr_t cc_dst = r_mmap(shell_pid, gadget, (cc_dst_len + 0xfffu) & ~0xfffu);
     uintptr_t ac_dst = r_mmap(shell_pid, gadget, (ac_dst_len + 0xfffu) & ~0xfffu);
-    if (!cc_dst || !ac_dst) {
-        slog("[hermes_ui] failed to mmap HBC dst buffers\n");
+    if (!ac_dst) {
+        slog("[hermes_ui] failed to mmap HBC dst buffer\n");
         return -1;
     }
 
-    /* Pack cave + preludes + 3 chained deltas into one RWX cave (0x4000 bytes) */
+    /* Pack cave + prelude + 2 chained NPXS40036 deltas into one RWX cave (0x4000 bytes) */
     const size_t cave_sz = 0x4000u;
     uintptr_t cave = r_mmap(shell_pid, gadget, cave_sz);
     if (!cave) return -1;
@@ -195,25 +203,12 @@ int hermes_ui_install(pid_t shell_pid, uintptr_t gadget,
     if (!img) return -1;
     memcpy(img, hermes_cave_bin, sizeof(hermes_cave_bin));
 
-    /* Layout after cave code (at 0x1000): preludes + 3 aligned delta blobs */
+    /* Layout after cave code (at 0x1000): PRELUDE_AC + 2 aligned delta blobs */
     size_t off = 0x1000u;
-    size_t pre_cc_off = off;
-    size_t pre_cc_len = sizeof(PRELUDE_CC) - 1;
-    memcpy(img + pre_cc_off, PRELUDE_CC, pre_cc_len + 1);
-    off = (off + pre_cc_len + 1 + 15u) & ~15u;
-
     size_t pre_ac_off = off;
     size_t pre_ac_len = sizeof(PRELUDE_AC) - 1;
     memcpy(img + pre_ac_off, PRELUDE_AC, pre_ac_len + 1);
     off = (off + pre_ac_len + 1 + 15u) & ~15u;
-
-    size_t d_cc1360_off = off;
-    memcpy(img + d_cc1360_off, dng_delta_cc_1360, sizeof(dng_delta_cc_1360));
-    off = (off + sizeof(dng_delta_cc_1360) + 15u) & ~15u;
-
-    size_t d_cc1320_off = off;
-    memcpy(img + d_cc1320_off, dng_delta_cc_1320, sizeof(dng_delta_cc_1320));
-    off = (off + sizeof(dng_delta_cc_1320) + 15u) & ~15u;
 
     size_t d_ac1360_off = off;
     memcpy(img + d_ac1360_off, dng_delta_ac_1360, sizeof(dng_delta_ac_1360));
@@ -225,17 +220,7 @@ int hermes_ui_install(pid_t shell_pid, uintptr_t gadget,
 
     if (off > cave_sz) { free(img); return -1; }
 
-    /* Wire delta dst pointers, built=0, kind (0=CC, 1=AC), and next chain */
-    put64(img + d_cc1360_off + 8,  cc_dst);
-    put64(img + d_cc1360_off + 24, 0);
-    put64(img + d_cc1360_off + 72, cave + d_cc1320_off);
-    img[d_cc1360_off + 80] = 0;
-
-    put64(img + d_cc1320_off + 8,  cc_dst);
-    put64(img + d_cc1320_off + 24, 0);
-    put64(img + d_cc1320_off + 72, cave + d_ac1360_off);
-    img[d_cc1320_off + 80] = 0;
-
+    /* Wire delta dst pointers, built=0, kind=1 (AC), and next chain */
     put64(img + d_ac1360_off + 8,  ac_dst);
     put64(img + d_ac1360_off + 24, 0);
     put64(img + d_ac1360_off + 72, cave + d_ac1320_off);
@@ -249,7 +234,7 @@ int hermes_ui_install(pid_t shell_pid, uintptr_t gadget,
     /* Fill hermes_ctx header (matches caves/hermes_cave.c offsets!) */
     memcpy(img + 0x00, "DSCNGHB1", 8);
     put64(img + 0x08, cur_slot);
-    put64(img + 0x10, cave + d_cc1360_off);
+    put64(img + 0x10, cave + d_ac1360_off);
 
     /* buf_vt[4] at 0x30 */
     put64(img + 0x30, cave + HB_SYM_DNG_BUF_DTOR);
@@ -262,22 +247,10 @@ int hermes_ui_install(pid_t shell_pid, uintptr_t gadget,
     put64(img + 0x58, 0x40000000ULL);
     put64(img + 0x60, 0x40000000ULL);
 
-    /* cc_buf (0x68) + cc_sh (0x80) */
-    put64(img + 0x68, cave + 0x30);
-    put64(img + 0x80, cave + 0x68);
-    put64(img + 0x88, cave + 0x50);
-
     /* ac_buf (0x90) + ac_sh (0xa8) */
     put64(img + 0x90, cave + 0x30);
     put64(img + 0xa8, cave + 0x90);
     put64(img + 0xb0, cave + 0x50);
-
-    /* pre_cc_buf (0xb8) + pre_cc_sh (0xd0) */
-    put64(img + 0xb8, cave + 0x30);
-    put64(img + 0xc0, pre_cc_len);
-    put64(img + 0xc8, cave + pre_cc_off);
-    put64(img + 0xd0, cave + 0xb8);
-    put64(img + 0xd8, cave + 0x50);
 
     /* pre_ac_buf (0xe0) + pre_ac_sh (0xf8) */
     put64(img + 0xe0, cave + 0x30);

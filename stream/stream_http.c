@@ -124,8 +124,9 @@ static uint32_t parse_qparam(const char *path, const char *key, uint32_t def) {
     const char *p = strstr(path, pat);
     if (!p) return def;
     p += strlen(pat);
-    uint32_t v = (uint32_t)strtoul(p, NULL, 10);
-    return v ? v : def;
+    char *end = NULL;
+    uint32_t v = (uint32_t)strtoul(p, &end, 10);
+    return (end != p) ? v : def;
 }
 
 static void handle_client(int cfd) {
