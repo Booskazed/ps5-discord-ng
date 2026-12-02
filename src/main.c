@@ -43,6 +43,7 @@
 #include "stream_gw.h"
 #include "stream_http.h"
 #include "stream_log.h"
+#include "version.h"
 
 static volatile int g_stream_http_stop = 0;
 
@@ -58,7 +59,7 @@ static void *go_live_http_thread(void *arg) {
 #define REAUTH_PATH "/data/discord_ng/reauth"
 #define PID_PATH    "/data/discord_ng/pid"
 #define STATE_PATH "/data/discord_ng/state.txt"
-#define LOG_PATH   "/data/discord_ng/discord_ng.log"
+#define LOG_PATH   DNG_LOG_PATH
 
 /* Per-firmware verified offsets & prologue bytes */
 struct fw_profile {
@@ -306,8 +307,6 @@ static const struct fw_profile *select_fw_profile(void) {
 #define TRAMP_DD_GWSEND_OFF 0x1800u
 #define TRAMP_DD_WSPOLL_OFF 0x1840u
 
-static FILE *g_log = NULL;
-
 static void dlog(const char *fmt, ...) {
     char buf[512];
     va_list ap;
@@ -315,11 +314,7 @@ static void dlog(const char *fmt, ...) {
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
     klog_printf("[discord-ng] %s", buf);
-    printf("[discord-ng] %s", buf);
-    if (g_log) {
-        fputs(buf, g_log);
-        fflush(g_log);
-    }
+    slog("[discord-ng] %s", buf);
 }
 
 static void put64(uint8_t *p, uint64_t v) { memcpy(p, &v, 8); }
@@ -557,20 +552,20 @@ int main(void) {
     pf = fopen(PID_PATH, "wb");
     if (pf) { fprintf(pf, "%d\n", (int)getpid()); fclose(pf); }
 
-    g_log = fopen(LOG_PATH, "wb");
-    dlog("ps5-discord-ng starting...\n");
+    stream_log_init(LOG_PATH);
+    dlog("ps5-discord-ng %s starting...\n", DNG_VERSION_FULL);
 
     const struct fw_profile *fw = select_fw_profile();
     if (!fw) {
         dlog("abort: unsupported firmware %#x (supported: 11.20, 12.00, 12.20, 12.70, 13.20, 13.40, 13.42, 13.60)\n", kernel_get_fw_version());
-        if (g_log) fclose(g_log);
+        stream_log_close();
         return 1;
     }
     dlog("detected FW %s (csus_is_dword=%u)\n", fw->name, fw->csus_is_dword);
 
     if (libressl_init() != 0) {
         dlog("abort: failed to load libSceLibreSsl3.sprx: %s\n", g_ssl_err);
-        if (g_log) fclose(g_log);
+        stream_log_close();
         return 1;
     }
 
@@ -594,7 +589,7 @@ int main(void) {
         dlog("no saved vault — starting one-shot setup page on port %d\n", SETUP_HTTP_PORT);
         if (setup_http_run(&creds) != 0) {
             dlog("abort: setup failed\n");
-            if (g_log) fclose(g_log);
+            stream_log_close();
             return 1;
         }
         dlog("setup complete (user='%s', raw_mode=%u)\n", creds.username, creds.raw_mode);
@@ -612,7 +607,7 @@ int main(void) {
     dlog("pids: SceShellUI=%d ScePartyDaemon=%d\n", shell_pid, party_pid);
     if (shell_pid < 0 || party_pid < 0) {
         dlog("abort: missing target process\n");
-        if (g_log) fclose(g_log);
+        stream_log_close();
         return 2;
     }
 
@@ -702,7 +697,6 @@ int main(void) {
         patch_fn(shell_pid, da_base + fw->da_get_link_st, o_link,     14, sh_cave + SH_SYM_HOOK_KEEP_ALIVE,  "da_get_link_st");
         patch_fn(shell_pid, da_base + fw->da_get_csus_st, fw->o_csus, 15, sh_cave + SH_SYM_HOOK_KEEP_ALIVE,  "da_get_csus_st");
 
-        stream_log_init("/data/discord_ng/stream.log");
         if (hermes_ui_install(shell_pid, g, remote_mmap_rwx, remote_read, remote_write_d) == 0) {
             dlog("Hermes Control Center Go Live UI hook installed\n");
         } else {
@@ -920,6 +914,6 @@ int main(void) {
     }
 
 done:
-    if (g_log) fclose(g_log);
+    stream_log_close();
     return 0;
 }

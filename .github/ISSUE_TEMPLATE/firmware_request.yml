@@ -1,0 +1,37 @@
+name: Firmware Support Request
+description: Request support for an unsupported PS5 firmware (11.xx+)
+labels: ["firmware"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **IMPORTANT — DO NOT UPLOAD SONY BINARIES OR DUMP ZIPS TO GITHUB ISSUES.**
+        > Run `ps5-discord-dump.elf` on your PS5 to generate `ps5_discord_fw_<XX.YY>.zip` and DM it privately.
+        > Note: Firmwares below `11.00` (e.g. `10.xx`) ship a pre-DAVE `libdiscord.sprx` and cannot connect to modern Discord voice servers.
+
+  - type: input
+    id: firmware
+    attributes:
+      label: PS5 Firmware Version
+      placeholder: "e.g. 11.40, 12.40, 13.00"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: model
+    attributes:
+      label: PS5 Model
+      options:
+        - "PS5 Base (Fat)"
+        - "PS5 Slim"
+        - "PS5 Pro"
+    validations:
+      required: true
+
+  - type: textarea
+    id: notes
+    attributes:
+      label: Additional Details
+      description: Confirm whether you are able to test builds on this firmware and run `ps5-discord-dump.elf`.
+    validations:
+      required: false

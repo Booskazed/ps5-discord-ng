@@ -13,6 +13,7 @@
 #include "remote_auth.h"
 #include "setup_http.h"
 #include "vault.h"
+#include "version.h"
 
 typedef struct notify_request { char u[45]; char message[3075]; } notify_request_t;
 int sceKernelSendNotificationRequest(int, notify_request_t *, size_t, int);
@@ -68,7 +69,7 @@ static const char SETUP_HTML[] =
 "<details><summary>Or paste token manually</summary>"
 "<input id='tok' type='password' placeholder='Discord user token'>"
 "<button class='btn' onclick='saveManual()'>Save Token</button>"
-"</details></div><script>"
+"</details><p style='margin-top:14px;font-size:11px;color:#72767d'>ps5-discord-ng " DNG_VERSION_FULL "</p></div><script>"
 "let lastUrl='';"
 "async function startQR(){lastUrl='';document.getElementById('status').textContent='Connecting to Discord...';"
 "document.getElementById('qrbox').style.display='none';document.getElementById('openapp').style.display='none';"
@@ -137,7 +138,7 @@ int setup_http_run(struct vault_creds *out_creds) {
     char ip[64];
     get_lan_ip(ip, sizeof(ip));
     remote_auth_start();
-    ps5_notify("Discord NG: Open http://%s:%d to sign in", ip, bound_port);
+    ps5_notify("Discord NG %s: Open http://%s:%d to sign in", DNG_VERSION, ip, bound_port);
     fprintf(stderr, "[discord-ng] setup server listening on http://%s:%d\n", ip, bound_port);
 
     int done = 0;

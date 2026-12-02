@@ -16,7 +16,7 @@ Standalone PS5 payload that unlocks native Discord Game Base voice chat and adds
 [![MIT License](https://img.shields.io/badge/License-MIT-556477?style=for-the-badge)](LICENSE)
 [![Ko-fi](https://img.shields.io/badge/Support-Ko--fi-FF5E5B?style=for-the-badge&logo=ko-fi&logoColor=white)](https://ko-fi.com/geodox)
 
-[**Before Installing**](#before-installing) · [**Installing & Sign-In**](#installing--first-time-sign-in) · [**Native Go Live**](#native-1080p60-go-live-streaming) · [**Building**](#building-from-source)
+[**Before Installing**](#before-installing) · [**Installing & Sign-In**](#installing--first-time-sign-in) · [**Troubleshooting**](#troubleshooting) · [**Native Go Live**](#native-1080p60-go-live-streaming) · [**Building**](#building-from-source)
 
 </div>
 
@@ -36,7 +36,7 @@ Standalone PS5 payload that unlocks native Discord Game Base voice chat and adds
 
 There is nothing else to install: `ps5-discord-ng.elf` patches `SceShellUI` and `ScePartyDaemon` in memory and stays resident to watch `SceDiscordDaemon`, serve the local Go Live control API (`:8099`), and stream when you go live. A reboot removes all hooks cleanly.
 
-1. Send or autoload `ps5-discord-ng.elf` with your payload loader.
+1. Download the latest `ps5-discord-ng.elf` from [GitHub Releases](https://github.com/geodox/ps5-discord-ng/releases) and send or autoload it with your payload loader (`elfldr` on port `9021` recommended).
 2. On first run (no saved credentials), the PS5 shows a system notification:
 
    ```text
@@ -66,6 +66,40 @@ There is nothing else to install: `ps5-discord-ng.elf` patches `SceShellUI` and 
 | **13.60** | Verified | Dynamic on-console HBC patcher | Voice + Go Live engine verified on-console. |
 
 On any unsupported firmware, `ps5-discord-ng.elf` aborts cleanly without patching any process.
+
+## Troubleshooting
+
+> [!IMPORTANT]
+> Before opening an issue, make sure you are running the **latest build** from [GitHub Releases](https://github.com/geodox/ps5-discord-ng/releases) and grab your log file from **`http://<ps5-ip>:8099/api/log`** (or via FTP at `/data/discord_ng/discord-ng.log`). Bug reports without `discord-ng.log` cannot be diagnosed.
+
+### No "Go Live" button in the Voice Chat panel
+1. **Update to the latest release** from [GitHub Releases](https://github.com/geodox/ps5-discord-ng/releases) — older builds used static per-firmware HBC deltas and missed consoles with different Sony RNPS/CDN revisions of `NPXS40036.hbc`. Current releases patch `NPXS40036.hbc` dynamically on-console.
+2. **Sign out and back in once** on your PS5 while `ps5-discord-ng.elf` is running so `SceShellUI` reloads `NPXS40036.hbc` through our hook.
+3. **Check `discord-ng.log`** for `[hermes_ui] DYNAMICALLY PATCHED NPXS40036`.
+4. **Web fallback:** You can always start/stop Go Live and change stream quality from any phone or PC browser at `http://<ps5-ip>:8099/`.
+
+### QR sign-in fails: `Error: Discord requested CAPTCHA (HTTP/1.1 400 Bad Request) - use manual token below.`
+- Discord occasionally triggers a CAPTCHA challenge on Remote Auth QR logins (especially on VPNs, new IPs, or repeated login attempts).
+- Expand **Or paste token manually** right below the QR code on `http://<ps5-ip>:8099/`:
+  1. Open [discord.com/app](https://discord.com/app) in a desktop browser and sign in.
+  2. Open **DevTools (`F12`) → Network**, filter by `api`, and click any request to `discord.com/api/...`.
+  3. Copy the **`Authorization`** request header value and paste it into the manual token field on `http://<ps5-ip>:8099/`.
+- Treat your token like a password — **never** post it in GitHub issues or public chats.
+
+### Stuck on `"Switching..."`, `"Joining voice chat..."`, or `"Starting voice chat..."`
+1. **Make sure `ps5-discord-ng.elf` is still running** — it stays resident in the background to patch `libdiscord.sprx` (DAVE E2EE) whenever `SceDiscordDaemon` spawns. If it was killed or didn't stay resident, Discord rejects the voice connection.
+2. **Update to the latest release** from [GitHub Releases](https://github.com/geodox/ps5-discord-ng/releases) — includes the 25 ms daemon watcher and bridge recovery fixes.
+3. **Check DNS / network blockers** — make sure your DNS, router, or PSN blocker is **not** blocking `discord.com`, `*.discord.gg`, or `*.discord.media`.
+4. **Check your PS5 date & time** — a wrong system date/year can break TLS and voice handshakes.
+5. Still stuck? Open a [Bug Report](https://github.com/geodox/ps5-discord-ng/issues/new/choose) and attach `/data/discord_ng/discord-ng.log`.
+
+### Game Base does not appear at all
+- Your local PS5 user must be **offline-activated ("fake signed in")** first if it has never signed into PSN; otherwise PS5 hides Game Base completely.
+
+### `http://<ps5-ip>:8099` does not load / no `discord-ng.log` is created
+- Confirm you are opening port **`:8099`** (not `:8089`).
+- Send `ps5-discord-ng.elf` with **`elfldr` (`:9021`)** and wait ~10 seconds after `kstuff` finishes initializing before sending payloads.
+- Confirm your downloaded `ps5-discord-ng.elf` is the full ~6.4 MB binary (not truncated).
 
 ## 🚀 What Powers ps5-discord-ng
 

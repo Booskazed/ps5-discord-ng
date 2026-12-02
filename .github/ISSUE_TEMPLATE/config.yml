@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Troubleshooting Guide (Read First!)
+    url: https://github.com/geodox/ps5-discord-ng#troubleshooting
+    about: Fixes for missing Go Live button, CAPTCHA / manual token login, and stuck "Switching..." / "Joining voice chat..." / "Starting voice chat...".
+  - name: Latest Releases
+    url: https://github.com/geodox/ps5-discord-ng/releases
+    about: Always update to the latest release of ps5-discord-ng.elf before reporting a bug.

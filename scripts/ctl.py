@@ -97,8 +97,8 @@ def cmd_deploy(args):
 def cmd_log(args):
     ftp = ftp_connect(args.host)
     try:
-        print("=== /data/discord_ng/discord_ng.log ===")
-        print(ftp_get_text(ftp, "/data/discord_ng/discord_ng.log").rstrip())
+        print("=== /data/discord_ng/discord-ng.log ===")
+        print(ftp_get_text(ftp, "/data/discord_ng/discord-ng.log").rstrip())
     finally:
         ftp.quit()
 

@@ -1,6 +1,7 @@
 #include "stream_http.h"
 #include "stream_gw.h"
 #include "stream_log.h"
+#include "version.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -72,6 +73,10 @@ static const char INDEX_HTML[] =
 "<button class='b-kf' onclick='reqKf()'>Keyframe</button>"
 "</div>"
 "<div id='err' class='err'></div>"
+"<div style='margin-top:16px;display:flex;justify-content:space-between;align-items:center;font-size:12px;color:#72767d'>"
+"<span>ps5-discord-ng " DNG_VERSION_FULL "</span>"
+"<a href='/api/log' style='color:#00a8fc;text-decoration:none'>Download discord-ng.log</a>"
+"</div>"
 "</div><script>"
 "async function refresh(){"
 "try{const r=await fetch('/api/status');const s=await r.json();"
@@ -144,12 +149,44 @@ static void handle_client(int cfd) {
         send_http(cfd, 204, "text/plain", "", 0);
     } else if (strcmp(path, "/") == 0 || strncmp(path, "/index", 6) == 0) {
         send_http(cfd, 200, "text/html; charset=utf-8", INDEX_HTML, sizeof(INDEX_HTML) - 1);
+    } else if (strcmp(path, "/api/log") == 0) {
+        FILE *lf = fopen(DNG_LOG_PATH, "rb");
+        if (!lf) {
+            send_http(cfd, 404, "text/plain", "Log file not found.\n", 20);
+        } else {
+            fseek(lf, 0, SEEK_END);
+            long sz = ftell(lf);
+            if (sz < 0) sz = 0;
+            if (sz > 2 * 1024 * 1024) { fseek(lf, sz - 2 * 1024 * 1024, SEEK_SET); sz = 2 * 1024 * 1024; }
+            else fseek(lf, 0, SEEK_SET);
+            char *lbuf = (char *)malloc((size_t)sz + 1);
+            if (lbuf) {
+                size_t got = fread(lbuf, 1, (size_t)sz, lf);
+                char hdr[320];
+                int hlen = snprintf(hdr, sizeof(hdr),
+                    "HTTP/1.1 200 OK\r\n"
+                    "Content-Type: text/plain; charset=utf-8\r\n"
+                    "Content-Disposition: attachment; filename=\"discord-ng.log\"\r\n"
+                    "Content-Length: %zu\r\n"
+                    "Access-Control-Allow-Origin: *\r\n"
+                    "Connection: close\r\n\r\n", got);
+                send(cfd, hdr, (size_t)hlen, 0);
+                size_t sent = 0;
+                while (sent < got) {
+                    ssize_t w = send(cfd, lbuf + sent, got - sent, 0);
+                    if (w <= 0) break;
+                    sent += (size_t)w;
+                }
+                free(lbuf);
+            }
+            fclose(lf);
+        }
     } else if (strcmp(path, "/api/status") == 0) {
         stream_status_t st;
         stream_gw_get_status(&st);
         char json_buf[1280];
         int jlen = snprintf(json_buf, sizeof(json_buf),
-            "{\"gw_connected\":%s,\"username\":\"%s\",\"user_id\":\"%s\","
+            "{\"version\":\"%s\",\"gw_connected\":%s,\"username\":\"%s\",\"user_id\":\"%s\","
             "\"guild_id\":\"%s\",\"channel_id\":\"%s\",\"in_voice\":%s,"
             "\"game_title_id\":\"%s\",\"game_title\":\"%s\","
             "\"state\":\"%s\",\"paused\":%s,\"preset\":%d,\"last_error\":\"%s\","
@@ -158,7 +195,7 @@ static void handle_client(int cfd) {
             "\"video_frames\":%llu,\"video_keyframes\":%llu,\"video_bytes\":%llu,"
             "\"audio_packets\":%llu,\"audio_bytes\":%llu,"
             "\"live_video_kbps\":%u,\"live_fps\":%u}",
-            st.gw_connected ? "true" : "false", st.username, st.user_id,
+            DNG_VERSION_FULL, st.gw_connected ? "true" : "false", st.username, st.user_id,
             st.guild_id, st.channel_id, st.in_voice ? "true" : "false",
             st.game_title_id, st.game_title,
             state_str(st.state), st.paused ? "true" : "false", g_preset_idx, st.last_error,

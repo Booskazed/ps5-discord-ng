@@ -19,8 +19,9 @@ CXX="$PS5_PAYLOAD_SDK/bin/prospero-clang++"
 
 bash "$ROOT/caves/build_caves.sh"
 
-CFLAGS="-Wall -Wextra -O2 -I$HERE -I$STREAM -I$PREFIX/include"
-CXXFLAGS="-Wall -Wextra -O2 -std=c++17 -I$HERE -I$STREAM -I$PREFIX/include"
+GIT_SHA="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo dev)"
+CFLAGS="-Wall -Wextra -O2 -DDNG_GIT_SHA=\"$GIT_SHA\" -I$HERE -I$STREAM -I$PREFIX/include"
+CXXFLAGS="-Wall -Wextra -O2 -std=c++17 -DDNG_GIT_SHA=\"$GIT_SHA\" -I$HERE -I$STREAM -I$PREFIX/include"
 
 OBJS=()
 

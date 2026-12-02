@@ -1,0 +1,101 @@
+name: Bug Report
+description: Report a bug on a supported PS5 firmware (discord-ng.log required)
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **Before opening an issue:**
+        > 1. Download and test the **[latest release](https://github.com/geodox/ps5-discord-ng/releases)** of `ps5-discord-ng.elf`.
+        > 2. Read the **[Troubleshooting section](https://github.com/geodox/ps5-discord-ng#troubleshooting)** in the README.
+        > 3. Grab **`discord-ng.log`** from **`http://<ps5-ip>:8099/api/log`** (or via FTP at `/data/discord_ng/discord-ng.log`). Reports without `discord-ng.log` cannot be diagnosed.
+
+  - type: checkboxes
+    id: preflight
+    attributes:
+      label: Pre-flight checklist
+      options:
+        - label: I tested on the latest release from GitHub Releases (https://github.com/geodox/ps5-discord-ng/releases)
+          required: true
+        - label: I read the Troubleshooting section in the README
+          required: true
+        - label: I have attached or pasted my `discord-ng.log` below (and removed any personal Discord token if manually pasted)
+          required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: ps5-discord-ng Version
+      description: Shown on line 1 of `discord-ng.log` and at the bottom of `http://<ps5-ip>:8099/` (e.g. `v0.5.0 (cf88efb)`).
+      placeholder: "v0.5.0 (abc1234)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: firmware
+    attributes:
+      label: PS5 Firmware
+      options:
+        - "11.20"
+        - "12.00"
+        - "12.20"
+        - "12.70"
+        - "13.20"
+        - "13.40"
+        - "13.42"
+        - "13.60"
+        - "Other (specify below)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: model
+    attributes:
+      label: PS5 Model
+      options:
+        - "PS5 Base (Fat)"
+        - "PS5 Slim"
+        - "PS5 Pro"
+    validations:
+      required: true
+
+  - type: input
+    id: loader
+    attributes:
+      label: Jailbreak & Payload Loader
+      description: How are you loading `ps5-discord-ng.elf`?
+      placeholder: "e.g. Y2JB + kstuff + elfldr (:9021)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: category
+    attributes:
+      label: Issue Category
+      options:
+        - 'No "Go Live" button in Voice Chat panel'
+        - 'Stuck on "Switching...", "Joining voice chat...", or "Starting voice chat..."'
+        - "QR sign-in / CAPTCHA / Token issue"
+        - "Go Live streaming (video / audio / disconnect)"
+        - "Rich Presence"
+        - "Crash / :8099 won't load / no log created"
+        - "Other"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened & steps to reproduce
+      description: Describe what you did, what you expected, and what happened instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: log
+    attributes:
+      label: discord-ng.log (REQUIRED)
+      description: Download from `http://<ps5-ip>:8099/api/log` or FTP `/data/discord_ng/discord-ng.log` and drag-and-drop the file here (or paste its contents).
+      placeholder: "Attach or paste /data/discord_ng/discord-ng.log here..."
+    validations:
+      required: true
