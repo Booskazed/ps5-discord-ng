@@ -260,6 +260,7 @@ struct media_ctx {
     uint32_t audio_ssrc;
     std::atomic<int> stop{0};
     std::atomic<int> video_dead{0};
+    std::atomic<int> start_paused{0};
 };
 
 static void *video_pump_thread(void *arg) {
@@ -278,7 +279,7 @@ static void *video_pump_thread(void *arg) {
     uint64_t stat_bytes = 0;
     uint32_t stat_frames = 0;
     uint64_t privacy_since = 0;
-    int paused_sent = 0;
+    int paused_sent = m->start_paused.exchange(0);
 
     slog("[video] pump started\n");
     while (!m->stop.load() && !g_stream_stop.load()) {
@@ -504,13 +505,17 @@ static void *stream_session_thread(void *arg) {
             pumps_started = 0;
             cap_paused_for_game = 1;
             next_reopen_ms = t + 1500;
-            g_want_paused.store(1);
+            int already_paused = 0;
             pthread_mutex_lock(&g_mtx);
+            already_paused = g_st.paused;
             g_st.paused = 1;
             g_st.live_fps = 0;
             g_st.live_video_kbps = 0;
             pthread_mutex_unlock(&g_mtx);
-            slog("[stream] Game closed -> OP 22 STREAM_SET_PAUSED (paused=true), waiting for game\n");
+            if (!already_paused) {
+                g_want_paused.store(1);
+                slog("[stream] Game closed -> OP 22 STREAM_SET_PAUSED (paused=true), waiting for game\n");
+            }
         } else if (cap_paused_for_game && t >= next_reopen_ms) {
             next_reopen_ms = t + 1500;
             cap = stream_avcap_open(&cfg);
@@ -518,15 +523,12 @@ static void *stream_session_thread(void *arg) {
                 mctx.cap = cap;
                 mctx.stop.store(0);
                 mctx.video_dead.store(0);
+                /* Keep stream paused until video_pump_thread receives the first real frame */
+                mctx.start_paused.store(1);
                 pthread_create(&v_thr, NULL, video_pump_thread, &mctx);
                 pthread_create(&a_thr, NULL, audio_pump_thread, &mctx);
                 pumps_started = 1;
                 cap_paused_for_game = 0;
-                g_want_paused.store(0);
-                pthread_mutex_lock(&g_mtx);
-                g_st.paused = 0;
-                pthread_mutex_unlock(&g_mtx);
-                slog("[stream] Game reopened -> OP 22 STREAM_SET_PAUSED (paused=false)\n");
             }
         }
 
