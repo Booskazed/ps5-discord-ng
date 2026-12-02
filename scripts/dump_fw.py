@@ -41,7 +41,7 @@ CMD_SCAN_AOB_MULTI = 0xBDAA0502
 HBC_MAGIC = b"\xc6\x1f\xbc\x03\xc1\x03\x19\x1f"
 HBC_VER = 89
 FLEN_OFF = 32
-MAX_REGION = 0x8000000  # 128 MB
+MAX_REGION = 0x80000000  # 2 GB (covers SceShellUI's 1 GB SceMimalloc arena)
 AC_MIN_LEN = 0x200000   # 2 MB
 AC_MAX_LEN = 0x1400000  # 20 MB (13.20/13.60: ~7.9 MB)
 AC_NEEDLES = [b"RealTimeCommunicationCard", b"exit-party-cta-button", b"option-cta-button"]
@@ -185,6 +185,9 @@ def dump_npxs40036(host, port):
                     data = read_all(d, pid, hit, flen)
                     if len(data) != flen or data[:8] != HBC_MAGIC:
                         raise DbgError("read-back mismatch")
+                    if b"__dngVcInit" in data:
+                        print("[ps5debug] Skipping already-patched copy...")
+                        continue
                     return fw, data
         return fw, None
     finally:
@@ -242,6 +245,7 @@ def main():
     ap.add_argument("--dbg-port", type=int, default=744, help="ps5debug-NG port (default: 744)")
     ap.add_argument("--out", default=".", help="Output directory (default: current directory)")
     ap.add_argument("--fw", default="", help="Override FW label (e.g. 12.20) if ps5debug-NG is unavailable")
+    ap.add_argument("--hbc-only", action="store_true", help="Only dump rnps/NPXS40036.hbc (skip FTP)")
     args = ap.parse_args()
 
     fw_num = 0
@@ -250,19 +254,21 @@ def main():
         fw_num, ac_data = dump_npxs40036(args.host, args.dbg_port)
         if ac_data is None:
             print("[ps5debug] WARN: NPXS40036.hbc not found in SceShellUI memory. "
-                  "Press the PS button (open Control Center) once, then re-run.", file=sys.stderr)
+                  "Press the PS button -> open a Party / Action Card once, then re-run.", file=sys.stderr)
     except Exception as e:
         print(f"[ps5debug] WARN: could not dump NPXS40036.hbc ({e})", file=sys.stderr)
 
     ftp_res = {}
-    try:
-        ftp_res = dump_ftp_files(args.host, args.ftp_port)
-    except Exception as e:
-        print(f"[ftp] WARN: FTP connect/dump failed ({e})", file=sys.stderr)
+    if not args.hbc_only:
+        try:
+            ftp_res = dump_ftp_files(args.host, args.ftp_port)
+        except Exception as e:
+            print(f"[ftp] WARN: FTP connect/dump failed ({e})", file=sys.stderr)
 
     fw_str = args.fw or (f"{fw_num // 100}.{fw_num % 100:02d}" if fw_num else "unknown")
     os.makedirs(args.out, exist_ok=True)
-    zip_path = os.path.join(args.out, f"ps5_discord_fw_{fw_str}.zip")
+    zip_name = f"ps5_discord_hbc_{fw_str}.zip" if args.hbc_only else f"ps5_discord_fw_{fw_str}.zip"
+    zip_path = os.path.join(args.out, zip_name)
 
     ok_count = 0
     encrypted_count = 0
@@ -280,17 +286,18 @@ def main():
             print(f"[hbc] {'NPXS40036.hbc':36s} {len(ac_data):>10,} B  sha256={sha}  OK (decrypted HBC v89)")
             ok_count += 1
 
+    target_count = 1 if args.hbc_only else 6
     print("\n--- Summary ---")
     print(f"Firmware : {fw_str}")
     print(f"Archive  : {zip_path}")
-    print(f"Decrypted: {ok_count} / 6 files")
+    print(f"Decrypted: {ok_count} / {target_count} files")
     if encrypted_count:
         print(f"WARNING  : {encrypted_count} ELF/SPRX file(s) came back ENCRYPTED (SELF).")
         print("           Use ftpsrv (with SELF decryption) or dump decrypted ELFs with a PS5 self-dumper.")
     if ac_data is None:
-        print("MISSING  : rnps/NPXS40036.hbc (requires ps5debug-NG on port 744 + Control Center opened once).")
+        print("MISSING  : rnps/NPXS40036.hbc (requires ps5debug-NG on port 744 + Control Center / Action Card opened once).")
     print("Note: Do NOT post this zip publicly — DM it to the maintainer.")
-    return 0 if ok_count == 6 else 1
+    return 0 if ok_count == target_count else 1
 
 
 if __name__ == "__main__":
