@@ -265,6 +265,36 @@ static uint8_t *decrypt_self_to_mem(const char *path, size_t *out_len) {
     return elf;
 }
 
+/* Decrypt SELF/SPRX if signed, otherwise read raw file bytes (up to 256 MB) */
+static uint8_t *dump_file_or_self(const char *path, size_t *out_len, int *was_self) {
+    *out_len = 0;
+    if (was_self) *was_self = 0;
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return NULL;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > 256LL * 1024 * 1024) {
+        close(fd);
+        return NULL;
+    }
+    uint32_t magic = 0;
+    if (st.st_size >= 4 && pread_all(fd, &magic, 4, 0) == 0 &&
+        (magic == SELF_PS4_MAGIC || magic == SELF_PS5_MAGIC)) {
+        close(fd);
+        if (was_self) *was_self = 1;
+        return decrypt_self_to_mem(path, out_len);
+    }
+    uint8_t *raw = (uint8_t *)malloc((size_t)st.st_size);
+    if (!raw) { close(fd); return NULL; }
+    if (pread_all(fd, raw, (size_t)st.st_size, 0) != 0) {
+        free(raw);
+        close(fd);
+        return NULL;
+    }
+    close(fd);
+    *out_len = (size_t)st.st_size;
+    return raw;
+}
+
 /* ---- Find SceShellUI & dump NPXS40036.hbc from memory ---- */
 static pid_t find_pid(const char *comm) {
     int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PROC, 0 };
@@ -495,6 +525,47 @@ static void send_all(int fd, const void *buf, size_t len) {
     }
 }
 
+static size_t read_http_request(int fd, char *buf, size_t cap, char **body_out, size_t *body_len_out) {
+    size_t got = 0;
+    char *hdr_end = NULL;
+    size_t content_len = 0;
+    *body_out = NULL;
+    *body_len_out = 0;
+
+    while (got + 1 < cap) {
+        struct pollfd pfd = { .fd = fd, .events = POLLIN, .revents = 0 };
+        if (poll(&pfd, 1, 2000) <= 0) break;
+        ssize_t n = recv(fd, buf + got, cap - 1 - got, 0);
+        if (n <= 0) break;
+        got += (size_t)n;
+        buf[got] = '\0';
+        if (!hdr_end) {
+            hdr_end = strstr(buf, "\r\n\r\n");
+            if (hdr_end) {
+                const char *cl = buf;
+                while (cl < hdr_end) {
+                    if (strncasecmp(cl, "Content-Length:", 15) == 0) {
+                        content_len = (size_t)strtoul(cl + 15, NULL, 10);
+                        break;
+                    }
+                    const char *nl = strchr(cl, '\n');
+                    if (!nl || nl >= hdr_end) break;
+                    cl = nl + 1;
+                }
+            }
+        }
+        if (hdr_end) {
+            size_t body_got = got - (size_t)((hdr_end + 4) - buf);
+            if (body_got >= content_len) break;
+        }
+    }
+    if (hdr_end) {
+        *body_out = hdr_end + 4;
+        *body_len_out = got - (size_t)((hdr_end + 4) - buf);
+    }
+    return got;
+}
+
 int main(void) {
     /* Elevate authid + caps so MAP_SELF works for system SELFs */
     pid_t me = getpid();
@@ -564,9 +635,9 @@ int main(void) {
              ok_cnt, ip, DUMP_HTTP_PORT, saved_usb ? " (also saved to USB)" : "");
     ps5_notify(note);
 
-    /* Serve phone-friendly 1-tap download page on :8097 (auto-exit after 5 min or /done) */
+    /* Serve phone-friendly download + selective/custom batch UI on :8097 (auto-exit after 5 min idle or /done) */
     int sfd = socket(AF_INET, SOCK_STREAM, 0);
-    if (sfd >= 0 && zip_buf) {
+    if (sfd >= 0) {
         int one = 1;
         setsockopt(sfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
         struct sockaddr_in addr;
@@ -577,14 +648,20 @@ int main(void) {
 
         if (bind(sfd, (struct sockaddr *)&addr, sizeof(addr)) == 0 && listen(sfd, 4) == 0) {
             int ticks = 0, quit = 0;
-            while (!quit && ticks < 600) { /* 600 * 500ms = 5 minutes */
+            while (!quit && ticks < 600) { /* 600 * 500ms = 5 minutes idle */
                 struct pollfd pfd = { .fd = sfd, .events = POLLIN, .revents = 0 };
                 if (poll(&pfd, 1, 500) <= 0) { ticks++; continue; }
+                ticks = 0;
                 int cfd = accept(sfd, NULL, NULL);
                 if (cfd < 0) continue;
-                char req[1024] = {0};
-                recv(cfd, req, sizeof(req) - 1, 0);
-                if (strncmp(req, "GET /download", 13) == 0) {
+
+                char *req = (char *)calloc(1, 16384);
+                if (!req) { close(cfd); continue; }
+                char *body = NULL;
+                size_t body_len = 0;
+                read_http_request(cfd, req, 16384, &body, &body_len);
+
+                if (strncmp(req, "GET /download", 13) == 0 && zip_buf && zip_len > 0) {
                     char hdr[320];
                     int hl = snprintf(hdr, sizeof(hdr),
                         "HTTP/1.1 200 OK\r\n"
@@ -594,42 +671,208 @@ int main(void) {
                         zip_name, zip_len);
                     send_all(cfd, hdr, (size_t)hl);
                     send_all(cfd, zip_buf, zip_len);
+                } else if (strncmp(req, "POST /rescan", 12) == 0) {
+                    free(ents[5].data);
+                    ents[5].data = dump_npxs40036_from_shellui(&ents[5].len);
+                    ents[5].ok = (ents[5].data != NULL && ents[5].len > 0);
+                    ok_cnt = 0;
+                    for (int i = 0; i < 6; i++) if (ents[i].ok) ok_cnt++;
+                    free(zip_buf);
+                    zip_len = 0;
+                    zip_buf = build_zip(ents, 6, &zip_len);
+                    if (zip_buf && zip_len > 0) {
+                        char path[128];
+                        snprintf(path, sizeof(path), "/mnt/usb0/%s", zip_name);
+                        FILE *f = fopen(path, "wb");
+                        if (f) { fwrite(zip_buf, 1, zip_len, f); fclose(f); saved_usb = 1; }
+                        snprintf(path, sizeof(path), "/data/%s", zip_name);
+                        f = fopen(path, "wb");
+                        if (f) { fwrite(zip_buf, 1, zip_len, f); fclose(f); }
+                    }
+                    klog_printf("[discord-dump] rescan NPXS40036.hbc -> %s (%zu B)\n",
+                                ents[5].ok ? "OK" : "FAIL", ents[5].len);
+                    const char *resp = "HTTP/1.1 303 See Other\r\nLocation: /\r\nConnection: close\r\n\r\n";
+                    send_all(cfd, resp, strlen(resp));
+                } else if (strncmp(req, "POST /batch", 11) == 0) {
+                    /* Body is newline-separated lines: "@0".."@5" for pre-dumped Discord files,
+                     * or "/abs/path/on/ps5" for any custom file (auto-decrypts SELF/SPRX). */
+                    struct zip_entry *bents = (struct zip_entry *)calloc(66, sizeof(struct zip_entry));
+                    uint8_t *owned[66];
+                    memset(owned, 0, sizeof(owned));
+                    int bcnt = 0, bok = 0, bfail = 0;
+                    char report[8192];
+                    int rpos = snprintf(report, sizeof(report), "PS5 Dumper Batch Report (FW %s)\n", fw_str);
+
+                    if (bents && body && body_len > 0) {
+                        char *p = body;
+                        while (*p && bcnt < 64) {
+                            while (*p == '\r' || *p == '\n' || *p == ' ' || *p == '\t') p++;
+                            if (!*p) break;
+                            char *e = p;
+                            while (*e && *e != '\r' && *e != '\n') e++;
+                            char saved_ch = *e;
+                            *e = '\0';
+                            /* Trim trailing spaces */
+                            char *t = e;
+                            while (t > p && (t[-1] == ' ' || t[-1] == '\t')) *--t = '\0';
+
+                            if (p[0] == '@' && p[1] >= '0' && p[1] <= '5' && p[2] == '\0') {
+                                int idx = p[1] - '0';
+                                if (ents[idx].ok) {
+                                    bents[bcnt] = ents[idx];
+                                    bok++;
+                                    rpos += snprintf(report + rpos, sizeof(report) - (size_t)rpos,
+                                        "OK   [discord] %s (%zu B)\n", ents[idx].name, ents[idx].len);
+                                    bcnt++;
+                                } else {
+                                    bfail++;
+                                    rpos += snprintf(report + rpos, sizeof(report) - (size_t)rpos,
+                                        "FAIL [discord] %s (missing)\n", ents[idx].name);
+                                }
+                            } else if (p[0] == '/') {
+                                /* Sanitize relative zip path (strip leading slashes, reject '..') */
+                                const char *rel = p;
+                                while (*rel == '/') rel++;
+                                if (*rel && !strstr(rel, "..")) {
+                                    size_t flen = 0;
+                                    int was_self = 0;
+                                    uint8_t *fdata = dump_file_or_self(p, &flen, &was_self);
+                                    if (fdata && flen > 0) {
+                                        snprintf(bents[bcnt].name, sizeof(bents[bcnt].name), "%s/%s", fw_str, rel);
+                                        bents[bcnt].data = fdata;
+                                        bents[bcnt].len = flen;
+                                        bents[bcnt].ok = 1;
+                                        owned[bcnt] = fdata;
+                                        bok++;
+                                        rpos += snprintf(report + rpos, sizeof(report) - (size_t)rpos,
+                                            "OK   [%s] %s (%zu B)\n", was_self ? "self" : "raw", p, flen);
+                                        klog_printf("[discord-dump] batch %s -> OK (%s, %zu B)\n",
+                                                    p, was_self ? "self" : "raw", flen);
+                                        bcnt++;
+                                    } else {
+                                        free(fdata);
+                                        bfail++;
+                                        rpos += snprintf(report + rpos, sizeof(report) - (size_t)rpos,
+                                            "FAIL [path] %s\n", p);
+                                        klog_printf("[discord-dump] batch %s -> FAIL\n", p);
+                                    }
+                                }
+                            }
+                            if (!saved_ch) break;
+                            p = e + 1;
+                        }
+                    }
+
+                    if (bents && bok > 0) {
+                        /* Include dump_report.txt inside the zip */
+                        snprintf(bents[bcnt].name, sizeof(bents[bcnt].name), "dump_report.txt");
+                        bents[bcnt].data = (uint8_t *)report;
+                        bents[bcnt].len = (size_t)rpos;
+                        bents[bcnt].ok = 1;
+                        bcnt++;
+
+                        size_t bz_len = 0;
+                        uint8_t *bz = build_zip(bents, bcnt, &bz_len);
+                        if (bz && bz_len > 0) {
+                            char hdr[512];
+                            int hl = snprintf(hdr, sizeof(hdr),
+                                "HTTP/1.1 200 OK\r\n"
+                                "Content-Type: application/zip\r\n"
+                                "Content-Disposition: attachment; filename=\"ps5_batch_fw_%s.zip\"\r\n"
+                                "X-Dump-Ok: %d\r\nX-Dump-Fail: %d\r\n"
+                                "Content-Length: %zu\r\nConnection: close\r\n\r\n",
+                                fw_str, bok, bfail, bz_len);
+                            send_all(cfd, hdr, (size_t)hl);
+                            send_all(cfd, bz, bz_len);
+                        } else {
+                            const char *err = "HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nZIP build failed (out of memory).";
+                            send_all(cfd, err, strlen(err));
+                        }
+                        free(bz);
+                    } else {
+                        char hdr[256];
+                        int hl = snprintf(hdr, sizeof(hdr),
+                            "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nContent-Length: %d\r\nConnection: close\r\n\r\n",
+                            rpos);
+                        send_all(cfd, hdr, (size_t)hl);
+                        send_all(cfd, report, (size_t)rpos);
+                    }
+                    for (int i = 0; i < 66; i++) free(owned[i]);
+                    free(bents);
                 } else if (strncmp(req, "GET /done", 9) == 0) {
                     const char *ok_resp = "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nServer stopped.";
                     send_all(cfd, ok_resp, strlen(ok_resp));
                     quit = 1;
                 } else {
-                    char html[4096];
-                    int p = snprintf(html, sizeof(html),
-                        "<!doctype html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
-                        "<title>PS5 Discord FW Dumper</title><style>"
-                        "body{margin:0;padding:20px;background:#1e1f22;color:#dbdee1;font-family:-apple-system,sans-serif}"
-                        ".card{max-width:480px;margin:0 auto;background:#2b2d31;border-radius:12px;padding:20px}"
-                        "h1{margin:0 0 8px;color:#fff;font-size:20px}.sub{color:#949ba4;font-size:13px;margin-bottom:14px}"
-                        ".row{display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid #383a40;font-size:13px}"
-                        ".ok{color:#23a55a;font-weight:700}.fail{color:#f23f43;font-weight:700}"
-                        ".btn{display:block;text-align:center;margin-top:16px;padding:12px;border-radius:8px;background:#5865f2;color:#fff;text-decoration:none;font-weight:700}"
-                        ".stop{background:#4e5058;margin-top:8px}</style></head><body><div class=card>"
-                        "<h1>PS5 Discord FW %s Dump</h1><div class=sub>%d / 6 files decrypted (%zu MB)%s</div>",
-                        fw_str, ok_cnt, (zip_len + 524288) / 1048576, saved_usb ? " · also saved to USB" : "");
-                    for (int i = 0; i < 6 && p < (int)sizeof(html) - 256; i++) {
-                        const char *bn = strrchr(ents[i].name, '/');
-                        p += snprintf(html + p, sizeof(html) - (size_t)p,
-                            "<div class=row><span>%s</span><span class=%s>%s (%.1f MB)</span></div>",
-                            bn ? bn + 1 : ents[i].name, ents[i].ok ? "ok" : "fail",
-                            ents[i].ok ? "OK" : "MISSING", ents[i].len / 1048576.0);
+                    char *html = (char *)malloc(12288);
+                    if (html) {
+                        int p = snprintf(html, 12288,
+                            "<!doctype html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+                            "<title>PS5 FW Dumper</title><style>"
+                            "body{margin:0;padding:20px;background:#1e1f22;color:#dbdee1;font-family:-apple-system,sans-serif}"
+                            ".card{max-width:520px;margin:0 auto;background:#2b2d31;border-radius:12px;padding:20px}"
+                            "h1{margin:0 0 6px;color:#fff;font-size:20px}h2{margin:18px 0 8px;color:#fff;font-size:15px}"
+                            ".sub{color:#949ba4;font-size:13px;margin-bottom:12px}"
+                            ".row{display:flex;align-items:center;justify-content:space-between;padding:7px 0;border-bottom:1px solid #383a40;font-size:13px;gap:8px}"
+                            ".row label{display:flex;align-items:center;gap:8px;cursor:pointer;word-break:break-all}"
+                            ".ok{color:#23a55a;font-weight:700;white-space:nowrap}.fail{color:#f23f43;font-weight:700;white-space:nowrap}"
+                            ".btn{display:block;width:100%%;box-sizing:border-box;text-align:center;margin-top:12px;padding:12px;border-radius:8px;background:#5865f2;color:#fff;text-decoration:none;font-weight:700;border:0;font-size:14px;cursor:pointer}"
+                            ".btn:disabled{opacity:.5;cursor:wait}.sec{background:#383a40}.stop{background:#4e5058}"
+                            "textarea{width:100%%;box-sizing:border-box;min-height:92px;background:#1e1f22;color:#dbdee1;border:1px solid #383a40;border-radius:8px;padding:10px;font-family:monospace;font-size:12px;resize:vertical}"
+                            ".st{margin-top:10px;font-size:12px;color:#949ba4;white-space:pre-wrap}"
+                            ".sel{display:flex;gap:10px;margin-bottom:6px;font-size:12px}.sel a{color:#00a8fc;text-decoration:none;cursor:pointer}"
+                            "</style></head><body><div class=card>"
+                            "<h1>PS5 FW %s Dumper</h1><div class=sub>Discord files: %d / 6 ready (%.1f MB)%s</div>"
+                            "<a class=btn href='/download'>Download All Discord Files (%s)</a>"
+                            "<h2>Select Specific Discord Files</h2>"
+                            "<div class=sel><a onclick='setAll(true)'>Select all</a><a onclick='setAll(false)'>Select none</a></div>",
+                            fw_str, ok_cnt, zip_len / 1048576.0, saved_usb ? " · saved to USB" : "", zip_name);
+                        for (int i = 0; i < 6 && p < 12288 - 1024; i++) {
+                            const char *bn = strrchr(ents[i].name, '/');
+                            p += snprintf(html + p, (size_t)(12288 - p),
+                                "<div class=row><label><input type=checkbox class=df value='@%d'%s><span>%s</span></label>"
+                                "<span class=%s>%s (%.1f MB)</span></div>",
+                                i, ents[i].ok ? " checked" : " disabled",
+                                bn ? bn + 1 : ents[i].name, ents[i].ok ? "ok" : "fail",
+                                ents[i].ok ? "OK" : "MISSING", ents[i].len / 1048576.0);
+                        }
+                        p += snprintf(html + p, (size_t)(12288 - p),
+                            "<form method=POST action='/rescan' style='margin:0'><button class='btn sec' type=submit>Re-scan NPXS40036.hbc</button></form>"
+                            "<h2>Custom PS5 Paths (Batch)</h2>"
+                            "<div class=sub>One absolute PS5 path per line. SELFs/SPRXs are auto-decrypted; other files are copied raw.</div>"
+                            "<textarea id=paths placeholder='/system/common/lib/libSceAvCapture.sprx\n/data/discord_ng/discord_ng.log'></textarea>"
+                            "<button id=go class=btn onclick='runBatch()'>Download Selected / Custom Batch ZIP</button>"
+                            "<div id=st class=st></div>"
+                            "<a class='btn stop' href='/done'>Stop Dumper</a>"
+                            "<div class=sub style='margin-top:12px'>DM dumps privately — do not post Sony binaries publicly.</div>"
+                            "</div><script>"
+                            "function setAll(v){document.querySelectorAll('.df:not(:disabled)').forEach(c=>c.checked=v);}"
+                            "async function runBatch(){"
+                            "var lines=[];"
+                            "document.querySelectorAll('.df:checked').forEach(c=>lines.push(c.value));"
+                            "var raw=document.getElementById('paths').value.split(/\\r?\\n/).map(s=>s.trim()).filter(Boolean);"
+                            "lines=lines.concat(raw);"
+                            "var st=document.getElementById('st'),btn=document.getElementById('go');"
+                            "if(!lines.length){st.textContent='Select at least one file or enter a path.';return;}"
+                            "btn.disabled=true;st.textContent='Dumping '+lines.length+' item(s) on PS5...';"
+                            "try{"
+                            "var r=await fetch('/batch',{method:'POST',headers:{'Content-Type':'text/plain'},body:lines.join('\\n')});"
+                            "if(!r.ok){st.textContent=await r.text();return;}"
+                            "var ok=r.headers.get('X-Dump-Ok')||'?',fl=r.headers.get('X-Dump-Fail')||'0';"
+                            "var blob=await r.blob();"
+                            "var a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='ps5_batch_fw_%s.zip';a.click();"
+                            "st.textContent='Done: '+ok+' OK, '+fl+' failed ('+(blob.size/1048576).toFixed(2)+' MB). See dump_report.txt inside the zip.';"
+                            "}catch(e){st.textContent='Error: '+e;}finally{btn.disabled=false;}}"
+                            "</script></body></html>", fw_str);
+                        char hdr[256];
+                        int hl = snprintf(hdr, sizeof(hdr),
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n", p);
+                        send_all(cfd, hdr, (size_t)hl);
+                        send_all(cfd, html, (size_t)p);
+                        free(html);
                     }
-                    p += snprintf(html + p, sizeof(html) - (size_t)p,
-                        "<a class=btn href='/download'>Download %s</a>"
-                        "<a class='btn stop' href='/done'>Stop Dumper</a>"
-                        "<div class=sub style='margin-top:12px'>DM this zip privately — do not post publicly.</div></div></body></html>",
-                        zip_name);
-                    char hdr[256];
-                    int hl = snprintf(hdr, sizeof(hdr),
-                        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\n\r\n", p);
-                    send_all(cfd, hdr, (size_t)hl);
-                    send_all(cfd, html, (size_t)p);
                 }
+                free(req);
                 close(cfd);
             }
         }
