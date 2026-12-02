@@ -24,6 +24,9 @@ Standalone PS5 payload that unlocks native Discord Game Base voice chat and adds
 
 ## Before Installing
 
+> [!IMPORTANT]
+> **Your PS5 local user must be offline-activated ("fake signed in") first** (e.g. via an offline account activator) if it has never been signed into PSN — otherwise PS5 hides the **Game Base** panel completely.
+
 - **Supported firmware: PS5 12.00, 12.20, 12.70, 13.20, 13.40, 13.42, and 13.60.** See [Testing and current status](#testing-and-current-status) for verification details.
 - A PS5 with a homebrew environment and a way to load an ELF payload (`elfldr`, autoloader, etc.) is required.
 - **No PC, no capture card, and no PSN account required.** Everything — Remote Auth QR sign-in, DAVE E2EE voice, hardware H.264/Opus Go Live encoding, and the native PS5 Voice Chat panel button — lives inside the single `ps5-discord-ng.elf` payload.
