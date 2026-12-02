@@ -96,9 +96,42 @@ struct fw_profile {
 
     /* libdiscord.sprx */
     uint32_t ld_max_dave;
+    uint32_t ld_gw_send;
+    uint32_t ld_gw_canary_ptr;
+    uint32_t ld_ws_poll;
+    uint32_t ld_ws_send_text;
+    uint32_t ld_on_sc;
+    uint32_t ld_on_ssu;
+    uint32_t ld_json_get;
+    uint32_t ld_json_as_str;
+    uint32_t ld_free_sized;
+    uint32_t ld_ws_state_off;
+    uint8_t  o_gw_send[20];
 };
 
 static const struct fw_profile FW_PROFILES[] = {
+    {
+        .name = "12.20", .fw_hi = 0x1220, .csus_is_dword = 0,
+        .da_check_avail = 0x7410u,  .da_get_token   = 0xAB40u,
+        .da_on_np_state = 0xF7B0u,  .da_get_link_st = 0xFD50u,
+        .da_get_csus_st = 0x101E0u, .da_get_avail   = 0x12940u,
+        .da_avail_flag  = 0x118C13u,.da_is_signin   = 0x15A80u,
+        .da_send_text   = 0x55F00u,
+        .o_geta = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x80,0x3d,0xc5,0x62,0x10,0x00,0x00,0x49,0x89,0xf6,0x48,0x89,0xfb},
+        .o_csus = {0x55,0x48,0x89,0xe5,0x48,0x83,0xec,0x40,0x80,0x3d,0x10,0x8a,0x10,0x00,0x00},
+        .mono_domain_get = 0x46040u, .mono_string_new = 0x1EDC0u, .mono_wbarrier = 0xCE60u,
+        .pd_token_job   = 0x217140u, .pd_join_start  = 0x21A920u, .pd_on_csus    = 0x21AC90u,
+        .pd_get_userctx = 0x21E890u, .pd_str_assign  = 0x2150u,   .pd_get_sec    = 0x212FA0u,
+        .pd_canary_ptr  = 0xB5CE98u,
+        .o_uctx = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x48,0x83,0xec,0x20,0x4c,0x8b,0x35,0xf6,0xe5,0x93,0x00},
+        .ld_max_dave      = 0xC3A2Du,
+        .ld_gw_send       = 0xAC4B0u,  .ld_gw_canary_ptr = 0x95E278u,
+        .ld_ws_poll       = 0x3AD670u, .ld_ws_send_text  = 0x3AD0A0u,
+        .ld_on_sc         = 0xFD000u,  .ld_on_ssu        = 0xFD5D0u,
+        .ld_json_get      = 0x388190u, .ld_json_as_str   = 0x386440u,
+        .ld_free_sized    = 0xE440u,   .ld_ws_state_off  = 0xC8u,
+        .o_gw_send = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x48,0x4c,0x8b,0x3d,0xb4,0x1d,0x8b,0x00},
+    },
     {
         .name = "13.20", .fw_hi = 0x1320, .csus_is_dword = 0,
         .da_check_avail = 0x7410u,  .da_get_token   = 0xAB40u,
@@ -113,7 +146,13 @@ static const struct fw_profile FW_PROFILES[] = {
         .pd_get_userctx = 0x21A0B0u, .pd_str_assign  = 0x2220u,   .pd_get_sec    = 0x20EA30u,
         .pd_canary_ptr  = 0xB62798u,
         .o_uctx = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x48,0x83,0xec,0x20,0x4c,0x8b,0x35,0xd6,0x86,0x94,0x00},
-        .ld_max_dave = 0xD6997u,
+        .ld_max_dave      = 0xD6997u,
+        .ld_gw_send       = 0xBDFA0u,  .ld_gw_canary_ptr = 0x9BBBA8u,
+        .ld_ws_poll       = 0x3F9B50u, .ld_ws_send_text  = 0x3F95A0u,
+        .ld_on_sc         = 0x1175D0u, .ld_on_ssu        = 0x117BB0u,
+        .ld_json_get      = 0x3CFB20u, .ld_json_as_str   = 0x3CDDE0u,
+        .ld_free_sized    = 0xB890u,   .ld_ws_state_off  = 0xE8u,
+        .o_gw_send = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x48,0x4c,0x8b,0x3d,0xf4,0xdb,0x8f,0x00},
     },
     {
         .name = "13.60", .fw_hi = 0x1360, .csus_is_dword = 1,
@@ -129,7 +168,13 @@ static const struct fw_profile FW_PROFILES[] = {
         .pd_get_userctx = 0x21A3A0u, .pd_str_assign  = 0x2220u,   .pd_get_sec    = 0x20EBB0u,
         .pd_canary_ptr  = 0xB62798u,
         .o_uctx = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x48,0x83,0xec,0x20,0x4c,0x8b,0x35,0xe6,0x83,0x94,0x00},
-        .ld_max_dave = 0xD6997u,
+        .ld_max_dave      = 0xD6997u,
+        .ld_gw_send       = 0xBDFA0u,  .ld_gw_canary_ptr = 0x9BBBA8u,
+        .ld_ws_poll       = 0x3F9B50u, .ld_ws_send_text  = 0x3F95A0u,
+        .ld_on_sc         = 0x1175D0u, .ld_on_ssu        = 0x117BB0u,
+        .ld_json_get      = 0x3CFB20u, .ld_json_as_str   = 0x3CDDE0u,
+        .ld_free_sized    = 0xB890u,   .ld_ws_state_off  = 0xE8u,
+        .o_gw_send = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x48,0x4c,0x8b,0x3d,0xf4,0xdb,0x8f,0x00},
     },
 };
 
@@ -407,7 +452,7 @@ int main(void) {
 
     const struct fw_profile *fw = select_fw_profile();
     if (!fw) {
-        dlog("abort: unsupported firmware %#x (supported: 13.20, 13.60)\n", kernel_get_fw_version());
+        dlog("abort: unsupported firmware %#x (supported: 12.20, 13.20, 13.60)\n", kernel_get_fw_version());
         if (g_log) fclose(g_log);
         return 1;
     }
@@ -649,8 +694,6 @@ int main(void) {
      * simultaneous Game Base voice + Go Live streaming! */
     const uint8_t dave_orig[6]  = {0x8b, 0xb3, 0xd8, 0x01, 0x00, 0x00};
     const uint8_t dave_patch[6] = {0xbe, 0x01, 0x00, 0x00, 0x00, 0x90};
-    const uint8_t o_gw_send[20] = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x48,
-                                   0x4c,0x8b,0x3d,0xf4,0xdb,0x8f,0x00};
     const uint8_t o_ws_poll[17] = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x53,
                                    0x48,0x83,0xe4,0xe0};
     const uint8_t o_on_sc[20]   = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x41,0x55,0x41,0x54,0x53,
@@ -675,8 +718,8 @@ int main(void) {
                         int already_dave = (memcmp(cur, dave_patch, 6) == 0);
                         if (need_dave || already_dave) {
                             uint8_t gw_cur[20] = {0};
-                            int got_gw = (remote_read(dd_pid, ld_base + 0xbdfa0u, gw_cur, sizeof(gw_cur)) == 0);
-                            int need_cave = (got_gw && memcmp(gw_cur, o_gw_send, sizeof(o_gw_send)) == 0);
+                            int got_gw = (remote_read(dd_pid, ld_base + fw->ld_gw_send, gw_cur, sizeof(gw_cur)) == 0);
+                            int need_cave = (got_gw && memcmp(gw_cur, fw->o_gw_send, sizeof(fw->o_gw_send)) == 0);
 
                             /* Fast path: already DAVE-patched AND cave already hooked — recover cave addr without PT_ATTACH! */
                             if (!need_dave && !need_cave && got_gw && gw_cur[0] == 0xff && gw_cur[1] == 0x25) {
@@ -699,7 +742,7 @@ int main(void) {
                                         if (kernel_mprotect(dd_pid, (intptr_t)page, 0x4000, PROT_READ | PROT_WRITE | PROT_EXEC) == 0) {
                                             int wr = remote_write_d(dd_pid, target, dave_patch, 6);
                                             kernel_mprotect(dd_pid, (intptr_t)page, 0x4000, PROT_READ | PROT_EXEC);
-                                            if (wr == 0) dlog("DAVE patched libdiscord.sprx @%#lx (+0xd6997)\n", (unsigned long)ld_base);
+                                            if (wr == 0) dlog("DAVE patched libdiscord.sprx @%#lx (+%#x)\n", (unsigned long)ld_base, fw->ld_max_dave);
                                         }
                                     }
 
@@ -712,32 +755,33 @@ int main(void) {
                                             if (img) {
                                                 memcpy(img, discord_cave_bin, sizeof(discord_cave_bin));
 
-                                                /* Trampoline 1: GatewaySocket::Send (0xbdfa0, 20 bytes; reloc canary ptr 0x9bbba8) */
+                                                /* Trampoline 1: GatewaySocket::Send (20 bytes; reloc canary ptr) */
                                                 uint8_t *tg = img + TRAMP_DD_GWSEND_OFF;
-                                                memcpy(tg, o_gw_send, 13); tg += 13;
-                                                *tg++ = 0x49; *tg++ = 0xbf; put64(tg, ld_base + 0x9bbba8u); tg += 8;
+                                                memcpy(tg, fw->o_gw_send, 13); tg += 13;
+                                                *tg++ = 0x49; *tg++ = 0xbf; put64(tg, ld_base + fw->ld_gw_canary_ptr); tg += 8;
                                                 *tg++ = 0x4d; *tg++ = 0x8b; *tg++ = 0x3f;
-                                                make_abs_jmp14(tg, ld_base + 0xbdfb4u, 14);
+                                                make_abs_jmp14(tg, ld_base + fw->ld_gw_send + 20u, 14);
 
-                                                /* Trampoline 2: WebSocket::Poll (0x3f9b50, 17 clean bytes) */
+                                                /* Trampoline 2: WebSocket::Poll (17 clean bytes) */
                                                 uint8_t *tp = img + TRAMP_DD_WSPOLL_OFF;
                                                 memcpy(tp, o_ws_poll, 17); tp += 17;
-                                                make_abs_jmp14(tp, ld_base + 0x3f9b61u, 14);
+                                                make_abs_jmp14(tp, ld_base + fw->ld_ws_poll + 17u, 14);
 
                                                 memcpy(img + 0x00, "DSCNGDD1", 8);
                                                 put64(img + 0x08, ld_base);
                                                 put64(img + 0x10, dd_cave + TRAMP_DD_GWSEND_OFF);
                                                 put64(img + 0x18, dd_cave + TRAMP_DD_WSPOLL_OFF);
-                                                put64(img + 0x20, ld_base + 0x3f95a0u);
-                                                put64(img + 0x28, ld_base + 0x3cfb20u);
-                                                put64(img + 0x30, ld_base + 0x3cdde0u);
-                                                put64(img + 0x38, ld_base + 0xb890u);
+                                                put64(img + 0x20, ld_base + fw->ld_ws_send_text);
+                                                put64(img + 0x28, ld_base + fw->ld_json_get);
+                                                put64(img + 0x30, ld_base + fw->ld_json_as_str);
+                                                put64(img + 0x38, ld_base + fw->ld_free_sized);
+                                                put32(img + 0x4c0, fw->ld_ws_state_off);
 
                                                 if (remote_write_d(dd_pid, dd_cave, img, DD_CAVE_SIZE) == 0) {
-                                                    patch_fn(dd_pid, ld_base + 0xbdfa0u,  o_gw_send, 20, dd_cave + DD_SYM_HOOK_GW_SEND,                 "ld_gw_send");
-                                                    patch_fn(dd_pid, ld_base + 0x3f9b50u, o_ws_poll, 17, dd_cave + DD_SYM_HOOK_WS_POLL,                 "ld_ws_poll");
-                                                    patch_fn(dd_pid, ld_base + 0x1175d0u, o_on_sc,   20, dd_cave + DD_SYM_HOOK_ON_STREAM_CREATE,        "ld_on_sc");
-                                                    patch_fn(dd_pid, ld_base + 0x117bb0u, o_on_ssu,  16, dd_cave + DD_SYM_HOOK_ON_STREAM_SERVER_UPDATE, "ld_on_ssu");
+                                                    patch_fn(dd_pid, ld_base + fw->ld_gw_send, fw->o_gw_send, 20, dd_cave + DD_SYM_HOOK_GW_SEND,                 "ld_gw_send");
+                                                    patch_fn(dd_pid, ld_base + fw->ld_ws_poll, o_ws_poll,     17, dd_cave + DD_SYM_HOOK_WS_POLL,                 "ld_ws_poll");
+                                                    patch_fn(dd_pid, ld_base + fw->ld_on_sc,   o_on_sc,       20, dd_cave + DD_SYM_HOOK_ON_STREAM_CREATE,        "ld_on_sc");
+                                                    patch_fn(dd_pid, ld_base + fw->ld_on_ssu,  o_on_ssu,      16, dd_cave + DD_SYM_HOOK_ON_STREAM_SERVER_UPDATE, "ld_on_ssu");
                                                     stream_gw_set_daemon_bridge(dd_pid, (uint64_t)dd_cave);
                                                     dlog("Installed SceDiscordDaemon Go Live bridge cave @%#lx\n", (unsigned long)dd_cave);
                                                 }

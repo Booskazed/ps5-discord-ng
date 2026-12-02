@@ -54,6 +54,9 @@ struct discord_ctx {
     char ssu_stream_key[128];    /* 0x340 */
     char ssu_endpoint[128];      /* 0x3c0 */
     char ssu_token[128];         /* 0x440 */
+
+    /* Per-firmware WebSocket::state offset (0xe8 on 13.x, 0xc8 on 12.20) */
+    uint32_t ws_state_off;       /* 0x4c0 */
 };
 
 __attribute__((section(".ctx"), used))
@@ -106,7 +109,8 @@ void hook_ws_poll(void *ws) {
     g_ctx.cnt_ws_poll++;
     if (ws) {
         g_ctx.last_poll_ws = (uint64_t)(uintptr_t)ws;
-        uint32_t state = *(const uint32_t *)((const uint8_t *)ws + 0xe8);
+        uint32_t st_off = g_ctx.ws_state_off ? g_ctx.ws_state_off : 0xe8u;
+        uint32_t state = *(const uint32_t *)((const uint8_t *)ws + st_off);
         g_ctx.last_poll_state = (uint64_t)state;
         if ((uint64_t)(uintptr_t)ws == g_ctx.gw_ws && g_ctx.cmd_ready == 1 && state == 1) {
             uint32_t len = g_ctx.cmd_len;

@@ -188,13 +188,14 @@ int hermes_ui_install(pid_t shell_pid, uintptr_t gadget,
     /* Allocate destination buffer for rebuilt NPXS40036 (rnps-action-cards) HBC */
     size_t ac_dst_len = (DNG_DELTA_AC_1360_DST_LEN > DNG_DELTA_AC_1320_DST_LEN)
                         ? (size_t)DNG_DELTA_AC_1360_DST_LEN : (size_t)DNG_DELTA_AC_1320_DST_LEN;
+    if ((size_t)DNG_DELTA_AC_1220_DST_LEN > ac_dst_len) ac_dst_len = (size_t)DNG_DELTA_AC_1220_DST_LEN;
     uintptr_t ac_dst = r_mmap(shell_pid, gadget, (ac_dst_len + 0xfffu) & ~0xfffu);
     if (!ac_dst) {
         slog("[hermes_ui] failed to mmap HBC dst buffer\n");
         return -1;
     }
 
-    /* Pack cave + prelude + 2 chained NPXS40036 deltas into one RWX cave (0x4000 bytes) */
+    /* Pack cave + prelude + 3 chained NPXS40036 deltas into one RWX cave (0x4000 bytes) */
     const size_t cave_sz = 0x4000u;
     uintptr_t cave = r_mmap(shell_pid, gadget, cave_sz);
     if (!cave) return -1;
@@ -203,7 +204,7 @@ int hermes_ui_install(pid_t shell_pid, uintptr_t gadget,
     if (!img) return -1;
     memcpy(img, hermes_cave_bin, sizeof(hermes_cave_bin));
 
-    /* Layout after cave code (at 0x1000): PRELUDE_AC + 2 aligned delta blobs */
+    /* Layout after cave code (at 0x1000): PRELUDE_AC + 3 aligned delta blobs */
     size_t off = 0x1000u;
     size_t pre_ac_off = off;
     size_t pre_ac_len = sizeof(PRELUDE_AC) - 1;
@@ -218,6 +219,10 @@ int hermes_ui_install(pid_t shell_pid, uintptr_t gadget,
     memcpy(img + d_ac1320_off, dng_delta_ac_1320, sizeof(dng_delta_ac_1320));
     off = (off + sizeof(dng_delta_ac_1320) + 15u) & ~15u;
 
+    size_t d_ac1220_off = off;
+    memcpy(img + d_ac1220_off, dng_delta_ac_1220, sizeof(dng_delta_ac_1220));
+    off = (off + sizeof(dng_delta_ac_1220) + 15u) & ~15u;
+
     if (off > cave_sz) { free(img); return -1; }
 
     /* Wire delta dst pointers, built=0, kind=1 (AC), and next chain */
@@ -228,8 +233,13 @@ int hermes_ui_install(pid_t shell_pid, uintptr_t gadget,
 
     put64(img + d_ac1320_off + 8,  ac_dst);
     put64(img + d_ac1320_off + 24, 0);
-    put64(img + d_ac1320_off + 72, 0);
+    put64(img + d_ac1320_off + 72, cave + d_ac1220_off);
     img[d_ac1320_off + 80] = 1;
+
+    put64(img + d_ac1220_off + 8,  ac_dst);
+    put64(img + d_ac1220_off + 24, 0);
+    put64(img + d_ac1220_off + 72, 0);
+    img[d_ac1220_off + 80] = 1;
 
     /* Fill hermes_ctx header (matches caves/hermes_cave.c offsets!) */
     memcpy(img + 0x00, "DSCNGHB1", 8);

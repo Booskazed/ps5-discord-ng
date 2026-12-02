@@ -40,19 +40,18 @@ function encLoadConstString(reg, strId) {
   }
 }
 
-function patchVoiceChatPanel(inPath, fidMore, fidButtons, label) {
+function patchVoiceChatPanel(inPath, fidMore, fidButtons, moreIp, envSlots, label) {
   const h = new HBC(inPath);
   const strInitId    = h.header.stringCount;     // "__dngVcInit"
   const strButtonsId = h.header.stringCount + 1; // "__dngVcButtons"
 
-  // --- Hook 1: More module factory at ip 656 (78 bytes, uses dead r20..r24, frame=34) ---
+  // --- Hook 1: More module factory at moreIp (78 bytes, uses dead r20..r24, frame=34) ---
   const fMore = h.functions[fidMore];
   const origMore = Buffer.from(h.buf.subarray(fMore.offset, fMore.offset + fMore.size));
   const insMore = h.disassemble(fidMore);
-  const cc656 = insMore.find(i => i.ip === 656 && i.op === 'CreateClosure');
-  if (!cc656) throw new Error(`${label}: F${fidMore} ip 656 is not CreateClosure`);
+  const ccMore = insMore.find(i => i.ip === moreIp && i.op === 'CreateClosure');
+  if (!ccMore) throw new Error(`${label}: F${fidMore} ip ${moreIp} is not CreateClosure`);
 
-  const envSlots = [1, 2, 16, 19, 7, 5, 15];
   const moreParts = [
     Buffer.from([byName.NewArray.code, 23, envSlots.length, 0]),
   ];
@@ -71,7 +70,7 @@ function patchVoiceChatPanel(inPath, fidMore, fidButtons, label) {
     callInit,
   );
   const hookMore = Buffer.concat(moreParts);
-  const newBodyMore = Buffer.concat([origMore.subarray(0, 656), hookMore, origMore.subarray(656)]);
+  const newBodyMore = Buffer.concat([origMore.subarray(0, moreIp), hookMore, origMore.subarray(moreIp)]);
 
   // --- Hook 2: VoiceChatButtons useMemo at ip 346 (28 bytes, uses dead r3..r7, frame=15) ---
   const fBtn = h.functions[fidButtons];
@@ -122,8 +121,9 @@ function patchVoiceChatPanel(inPath, fidMore, fidButtons, label) {
 }
 
 const results = [
-  patchVoiceChatPanel(path.join(KB_SPRX, '13.60/rnps/NPXS40036.hbc'), 40853, 40827, 'ac_1360'),
-  patchVoiceChatPanel(path.join(KB_SPRX, '13.20/rnps/NPXS40036.hbc'), 40757, 40731, 'ac_1320'),
+  patchVoiceChatPanel(path.join(KB_SPRX, '13.60/rnps/NPXS40036.hbc'), 40853, 40827, 656, [1, 2, 16, 19, 7, 5, 15], 'ac_1360'),
+  patchVoiceChatPanel(path.join(KB_SPRX, '13.20/rnps/NPXS40036.hbc'), 40757, 40731, 656, [1, 2, 16, 19, 7, 5, 15], 'ac_1320'),
+  patchVoiceChatPanel(path.join(KB_SPRX, '12.20/rnps/NPXS40036.hbc'), 39237, 39211, 641, [1, 2, 15, 18, 7, 5, 14], 'ac_1220'),
 ];
 
 const lines = [
