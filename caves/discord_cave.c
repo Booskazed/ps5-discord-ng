@@ -40,7 +40,8 @@ struct discord_ctx {
     /* Outgoing command slot written by ps5-discord-ng, consumed by hook_ws_poll */
     uint32_t cmd_ready;          /* 0x68: 1 = pending send, 0 = idle */
     uint32_t cmd_len;            /* 0x6c: byte length of cmd_json */
-    uint64_t reserved[2];        /* 0x70..0x7f */
+    uint64_t last_poll_ws;       /* 0x70: last ws seen by hook_ws_poll */
+    uint64_t last_poll_state;    /* 0x78: *(u32*)(ws + 0xe8) */
 
     char cmd_json[512];          /* 0x80..0x27f */
 
@@ -103,10 +104,11 @@ void hook_gw_send(void *gw, const void *json_val) {
 __attribute__((visibility("default")))
 void hook_ws_poll(void *ws) {
     g_ctx.cnt_ws_poll++;
-    if (ws && (uint64_t)(uintptr_t)ws == g_ctx.gw_ws && g_ctx.cmd_ready == 1) {
-        /* WebSocket state at +0xe8 must be 1 (OPEN) */
+    if (ws) {
+        g_ctx.last_poll_ws = (uint64_t)(uintptr_t)ws;
         uint32_t state = *(const uint32_t *)((const uint8_t *)ws + 0xe8);
-        if (state == 1) {
+        g_ctx.last_poll_state = (uint64_t)state;
+        if ((uint64_t)(uintptr_t)ws == g_ctx.gw_ws && g_ctx.cmd_ready == 1 && state == 1) {
             uint32_t len = g_ctx.cmd_len;
             if (len > 0 && len < sizeof(g_ctx.cmd_json)) {
                 /* Non-owning Sony std::string (cap >= 0x10 -> SendText reads ptr & len) */

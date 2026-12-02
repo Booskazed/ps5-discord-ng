@@ -27,6 +27,7 @@ extern "C" {
 using json = nlohmann::json;
 
 extern "C" int sceKernelGetOpenPsId(uint8_t out[16]) __attribute__((weak));
+extern "C" int ps5_bridge_write(pid_t pid, uintptr_t addr, const void *buf, size_t len);
 
 /* ---- Vault reader (byte-for-byte compatible with src/vault.c) ---- */
 static const uint8_t VAULT_MAGIC[8] = {'D','S','C','N','G','V','0','1'};
@@ -171,7 +172,8 @@ struct dd_bridge_ctx {
     uint32_t ssu_seq;            /* 0x64 */
     uint32_t cmd_ready;          /* 0x68 */
     uint32_t cmd_len;            /* 0x6c */
-    uint64_t reserved[2];        /* 0x70..0x7f */
+    uint64_t last_poll_ws;       /* 0x70 */
+    uint64_t last_poll_state;    /* 0x78 */
     char cmd_json[512];          /* 0x80 */
     char sc_stream_key[128];     /* 0x280 */
     char sc_rtc_server_id[32];   /* 0x300 */
@@ -213,18 +215,22 @@ static int bridge_send_json(const json &j) {
         usleep(10000);
     }
 
-    char buf[512];
-    memset(buf, 0, sizeof(buf));
-    memcpy(buf, s.data(), s.size());
-    uint32_t len = (uint32_t)s.size();
-    uint32_t one = 1;
+    /* Write cmd_json first, then {cmd_ready=1, cmd_len=len} in one brief PT_IO write */
+    struct {
+        uint32_t ready;
+        uint32_t len;
+        uint64_t reserved[2];
+        char json[512];
+    } pkt;
+    memset(&pkt, 0, sizeof(pkt));
+    pkt.ready = 1;
+    pkt.len = (uint32_t)s.size();
+    memcpy(pkt.json, s.data(), s.size());
 
-    if (mdbg_copyin(g_dd_pid, buf, (intptr_t)(g_dd_cave + offsetof(dd_bridge_ctx, cmd_json)), sizeof(buf)) != 0)
+    if (ps5_bridge_write(g_dd_pid, (uintptr_t)(g_dd_cave + offsetof(dd_bridge_ctx, cmd_ready)),
+                         &pkt, sizeof(pkt)) != 0) {
         return -1;
-    if (mdbg_copyin(g_dd_pid, &len, (intptr_t)(g_dd_cave + offsetof(dd_bridge_ctx, cmd_len)), sizeof(len)) != 0)
-        return -1;
-    if (mdbg_copyin(g_dd_pid, &one, (intptr_t)(g_dd_cave + offsetof(dd_bridge_ctx, cmd_ready)), sizeof(one)) != 0)
-        return -1;
+    }
     return 0;
 }
 
@@ -936,14 +942,16 @@ static void *main_gw_thread(void *arg) {
                 };
                 if (use_bridge_now) {
                     int brc = bridge_send_json(sc);
+                    usleep(100000); /* wait 100ms for ws_poll tick */
                     dd_bridge_ctx bctx;
                     if (bridge_read(&bctx) == 0) {
-                        slog("[bridge] after send(rc=%d): gw_ws=%#lx gw_send=%llu ws_poll=%llu cmd_sent=%llu ready=%u\n",
-                             brc, (unsigned long)bctx.gw_ws,
+                        slog("[bridge] +100ms(rc=%d): gw_ws=%#lx poll_ws=%#lx poll_st=%llu gw_send=%llu ws_poll=%llu cmd_sent=%llu ready=%u sc=%u ssu=%u\n",
+                             brc, (unsigned long)bctx.gw_ws, (unsigned long)bctx.last_poll_ws,
+                             (unsigned long long)bctx.last_poll_state,
                              (unsigned long long)bctx.cnt_gw_send,
                              (unsigned long long)bctx.cnt_ws_poll,
                              (unsigned long long)bctx.cnt_cmd_sent,
-                             bctx.cmd_ready);
+                             bctx.cmd_ready, bctx.sc_seq, bctx.ssu_seq);
                     }
                 } else {
                     ws_send_json(ws, sc);

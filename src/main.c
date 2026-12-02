@@ -224,6 +224,18 @@ static int remote_write_d(pid_t pid, uintptr_t a, const void *s, size_t l) {
     return sys_ptrace(PT_IO, pid, (caddr_t)&iod, 0);
 }
 
+/* Thread-safe brief attach + PT_IO write + detach for stream bridge commands */
+int ps5_bridge_write(pid_t pid, uintptr_t addr, const void *buf, size_t len) {
+    if (sys_ptrace(PT_ATTACH, pid, 0, 0) != 0) return -1;
+    if (waitpid(pid, 0, 0) == -1) {
+        sys_ptrace(PT_DETACH, pid, 0, 0);
+        return -1;
+    }
+    int rc = remote_write_d(pid, addr, buf, len);
+    sys_ptrace(PT_DETACH, pid, 0, 0);
+    return rc;
+}
+
 static uintptr_t gadget_of(pid_t pid) {
     intptr_t a = kernel_dynlib_resolve(pid, 0x1, "HoLVWNanBBc");
     if (!a) a = kernel_dynlib_resolve(pid, 0x2001, "HoLVWNanBBc");
@@ -639,12 +651,14 @@ int main(void) {
     const uint8_t o_on_ssu[16]  = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,
                                    0x48,0x81,0xec,0xa8,0x00,0x00,0x00};
     uintptr_t last_ld_base = 0;
+    int ld_miss_cnt = 0;
 
     for (;;) {
         pid_t dd_pid = find_pid("SceDiscordDaemon");
         if (dd_pid > 0) {
             uint32_t h_ld = 0;
             if (kernel_dynlib_handle(dd_pid, "libdiscord.sprx", &h_ld) == 0) {
+                ld_miss_cnt = 0;
                 uintptr_t ld_base = kernel_dynlib_mapbase_addr(dd_pid, h_ld);
                 if (ld_base && ld_base != last_ld_base) {
                     uintptr_t target = ld_base + fw->ld_max_dave;
@@ -715,9 +729,10 @@ int main(void) {
                     }
                 }
             } else {
-                if (last_ld_base != 0) {
+                if (last_ld_base != 0 && ++ld_miss_cnt >= 5) {
                     stream_gw_set_daemon_bridge(0, 0);
                     last_ld_base = 0; /* unloaded between calls */
+                    ld_miss_cnt = 0;
                 }
             }
         }

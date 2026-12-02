@@ -108,9 +108,8 @@ function patchControlCenter(inPath, label) {
   return { label, delta, srcLen: h.buf.length, dstLen: patched.length, srcHash: h.buf.subarray(12, 32) };
 }
 
-function patchActionCards(inPath, label) {
+function patchActionCards(inPath, fid, label) {
   const h = new HBC(inPath);
-  const fid = 39327;
   const f = h.functions[fid];
   const orig = Buffer.from(h.buf.subarray(f.offset, f.offset + f.size));
 
@@ -171,7 +170,8 @@ function patchActionCards(inPath, label) {
 const results = [
   patchControlCenter(path.join(KB_SPRX, '13.60/rnps/NPXS40003.hbc'), 'cc_1360'),
   patchControlCenter(path.join(KB_SPRX, '13.20/cc_fw1320_51e20aef6226.hbc'), 'cc_1320'),
-  patchActionCards(path.join(KB_SPRX, '13.60/rnps/NPXS40036.hbc'), 'ac_1360'),
+  patchActionCards(path.join(KB_SPRX, '13.60/rnps/NPXS40036.hbc'), 39327, 'ac_1360'),
+  patchActionCards(path.join(KB_SPRX, '13.20/rnps/NPXS40036.hbc'), 39250, 'ac_1320'),
 ];
 
 const lines = [

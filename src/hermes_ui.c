@@ -177,7 +177,8 @@ int hermes_ui_install(pid_t shell_pid, uintptr_t gadget,
     /* Allocate destination buffers for rebuilt NPXS40003 (CC) and NPXS40036 (AC) HBCs */
     size_t cc_dst_len = (DNG_DELTA_CC_1360_DST_LEN > DNG_DELTA_CC_1320_DST_LEN)
                         ? (size_t)DNG_DELTA_CC_1360_DST_LEN : (size_t)DNG_DELTA_CC_1320_DST_LEN;
-    size_t ac_dst_len = (size_t)DNG_DELTA_AC_1360_DST_LEN;
+    size_t ac_dst_len = (DNG_DELTA_AC_1360_DST_LEN > DNG_DELTA_AC_1320_DST_LEN)
+                        ? (size_t)DNG_DELTA_AC_1360_DST_LEN : (size_t)DNG_DELTA_AC_1320_DST_LEN;
     uintptr_t cc_dst = r_mmap(shell_pid, gadget, (cc_dst_len + 0xfffu) & ~0xfffu);
     uintptr_t ac_dst = r_mmap(shell_pid, gadget, (ac_dst_len + 0xfffu) & ~0xfffu);
     if (!cc_dst || !ac_dst) {
@@ -218,6 +219,10 @@ int hermes_ui_install(pid_t shell_pid, uintptr_t gadget,
     memcpy(img + d_ac1360_off, dng_delta_ac_1360, sizeof(dng_delta_ac_1360));
     off = (off + sizeof(dng_delta_ac_1360) + 15u) & ~15u;
 
+    size_t d_ac1320_off = off;
+    memcpy(img + d_ac1320_off, dng_delta_ac_1320, sizeof(dng_delta_ac_1320));
+    off = (off + sizeof(dng_delta_ac_1320) + 15u) & ~15u;
+
     if (off > cave_sz) { free(img); return -1; }
 
     /* Wire delta dst pointers, built=0, kind (0=CC, 1=AC), and next chain */
@@ -233,8 +238,13 @@ int hermes_ui_install(pid_t shell_pid, uintptr_t gadget,
 
     put64(img + d_ac1360_off + 8,  ac_dst);
     put64(img + d_ac1360_off + 24, 0);
-    put64(img + d_ac1360_off + 72, 0);
+    put64(img + d_ac1360_off + 72, cave + d_ac1320_off);
     img[d_ac1360_off + 80] = 1;
+
+    put64(img + d_ac1320_off + 8,  ac_dst);
+    put64(img + d_ac1320_off + 24, 0);
+    put64(img + d_ac1320_off + 72, 0);
+    img[d_ac1320_off + 80] = 1;
 
     /* Fill hermes_ctx header (matches caves/hermes_cave.c offsets!) */
     memcpy(img + 0x00, "DSCNGHB1", 8);
