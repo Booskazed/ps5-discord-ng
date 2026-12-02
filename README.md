@@ -54,7 +54,7 @@ There is nothing else to install: `ps5-discord-ng.elf` patches `SceShellUI` and 
 | :--- | :--- | :--- | :--- |
 | **12.00** | Offsets verified | Delta byte-verified | Ready for on-console testing. |
 | **12.20** | Verified | Verified | Verified on-console. |
-| **12.70** | Offsets verified | Delta byte-verified | Ready for on-console testing. |
+| **12.70** | Verified | Verified | Verified on-console. |
 | **13.20** | Verified | Verified | Verified on-console. |
 | **13.42** | Offsets verified | Delta byte-verified | Ready for on-console testing. |
 | **13.60** | Verified | Delta byte-verified | Voice + Go Live engine verified on-console. |
