@@ -43,7 +43,7 @@ There is nothing else to install: `ps5-discord-ng.elf` patches `SceShellUI` and 
    - Scan the **Discord QR code** (rendered locally as SVG on the PS5) or tap **Open in Discord App** on your phone and confirm login — powered by Discord Remote Auth v2 (`wss://remote-auth-gateway.discord.gg/?v=2`) with RSA-2048 OAEP-SHA256 running directly on the PS5 via `libSceLibreSsl3.sprx`.
    - Or use the collapsible **Manual token** fallback.
 4. Your token is encrypted at rest in `/data/discord_ng/vault.bin` (`0600`) using **AES-256-GCM** with a console-bound key derived from the PS5's `OpenPsId` + random salt.
-5. Open **Game Base → Discord** on your PS5 and join any voice channel!
+5. **Sign out and back in once** on your PS5 (while `ps5-discord-ng.elf` stays running) so the native **Go Live** button appears in the Discord Voice Chat panel, then open **Game Base → Discord** and join any voice channel!
 
 > [!TIP]
 > To re-authenticate later, create an empty `/data/discord_ng/reauth` file (or delete `/data/discord_ng/vault.bin`) and re-run `ps5-discord-ng.elf`.
@@ -52,7 +52,7 @@ There is nothing else to install: `ps5-discord-ng.elf` patches `SceShellUI` and 
 
 | Firmware | Game Base Voice (No-PSN + DAVE) | Native Voice Chat Panel Go Live (1080p60) | Status |
 | :--- | :--- | :--- | :--- |
-| **12.20** | Offsets verified | Delta byte-verified | Ready for on-console testing. |
+| **12.20** | Verified | Verified | Verified on-console. |
 | **13.20** | Verified | Verified | Verified on-console. |
 | **13.60** | Verified | Delta byte-verified | Voice + Go Live engine verified on-console. |
 

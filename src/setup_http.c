@@ -82,13 +82,13 @@ static const char SETUP_HTML[] =
 "document.getElementById('qrbox').style.display='inline-block';"
 "const a=document.getElementById('openapp');a.href=d.qr_url;a.style.display='inline-block';}}"
 "else if(d.state===3){st.textContent='Scanned as '+d.username+' — tap Log In on your phone!';}"
-"else if(d.state===4){st.style.color='#23a559';st.textContent='Signed in! Discord is now active on your PS5. You can close this page.';return;}"
+"else if(d.state===4){st.style.color='#23a559';st.textContent='Signed in! Sign out and back in on your PS5 once to show the Voice Chat panel Go Live button.';return;}"
 "else if(d.state===5){st.style.color='#f23f43';st.textContent='Error: '+d.error;}"
 "else if(d.state===6){st.textContent='Cancelled on phone — click Refresh QR.';}"
 "}catch(e){} setTimeout(poll,1000);}"
 "async function saveManual(){const t=document.getElementById('tok').value.trim();if(!t)return;"
 "const r=await fetch('/api/manual',{method:'POST',body:t});"
-"if(r.ok){const st=document.getElementById('status');st.style.color='#23a559';st.textContent='Saved! Discord is now active on your PS5.';}}"
+"if(r.ok){const st=document.getElementById('status');st.style.color='#23a559';st.textContent='Saved! Sign out and back in on your PS5 once to show the Voice Chat panel Go Live button.';}}"
 "poll();"
 "</script></body></html>";
 

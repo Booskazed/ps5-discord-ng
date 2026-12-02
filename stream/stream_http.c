@@ -175,6 +175,7 @@ static void handle_client(int cfd) {
         stream_status_t st;
         stream_gw_get_status(&st);
         if (st.state == STREAM_STATE_LIVE || st.state == STREAM_STATE_CONNECTING) {
+            slog("[http] POST /api/toggle -> stop (state=%s)\n", state_str(st.state));
             stream_gw_request_stop();
             send_http(cfd, 200, "application/json", "{\"ok\":true,\"action\":\"stop\"}", 27);
         } else {
@@ -182,6 +183,8 @@ static void handle_client(int cfd) {
             if (p < 0 || p > 3) p = 3;
             int rc = stream_gw_request_start(G_PRESETS[p].w, G_PRESETS[p].h,
                                              G_PRESETS[p].fps, G_PRESETS[p].bps);
+            slog("[http] POST /api/toggle -> start preset=%d rc=%d in_voice=%d gw=%d\n",
+                 p, rc, st.in_voice, st.gw_connected);
             const char *resp = (rc == 0) ? "{\"ok\":true,\"action\":\"start\"}" : "{\"ok\":false}";
             send_http(cfd, 200, "application/json", resp, strlen(resp));
         }
@@ -189,6 +192,7 @@ static void handle_client(int cfd) {
         int p = (int)parse_qparam(path, "i", 99);
         if (p == 99) p = (g_preset_idx + 1) & 3;
         if (p >= 0 && p <= 3) g_preset_idx = p;
+        slog("[http] POST %s -> preset=%d\n", path, g_preset_idx);
         char resp[64];
         int rlen = snprintf(resp, sizeof(resp), "{\"ok\":true,\"preset\":%d}", g_preset_idx);
         send_http(cfd, 200, "application/json", resp, (size_t)rlen);
