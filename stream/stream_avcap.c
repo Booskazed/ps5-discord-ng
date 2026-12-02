@@ -94,7 +94,7 @@ int stream_avcap_global_init(void) {
 
     uint32_t fw_raw = kernel_get_fw_version();
     uint32_t fw_hi = (fw_raw >> 16) & 0xffff;
-    g_av.is_1360 = (fw_hi >= 0x1360);
+    g_av.is_1360 = (fw_hi >= 0x1342);
     slog("[avcap] fw=%#x is_1360=%d pid=%d\n", fw_raw, g_av.is_1360, (int)getpid());
 
     int res = 0;

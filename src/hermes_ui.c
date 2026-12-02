@@ -186,17 +186,27 @@ int hermes_ui_install(pid_t shell_pid, uintptr_t gadget,
     }
 
     /* Allocate destination buffer for rebuilt NPXS40036 (rnps-action-cards) HBC */
-    size_t ac_dst_len = (DNG_DELTA_AC_1360_DST_LEN > DNG_DELTA_AC_1320_DST_LEN)
-                        ? (size_t)DNG_DELTA_AC_1360_DST_LEN : (size_t)DNG_DELTA_AC_1320_DST_LEN;
-    if ((size_t)DNG_DELTA_AC_1220_DST_LEN > ac_dst_len) ac_dst_len = (size_t)DNG_DELTA_AC_1220_DST_LEN;
+    static const struct { const uint8_t *blob; size_t sz; size_t dst_len; } AC_DELTAS[] = {
+        { dng_delta_ac_1360, sizeof(dng_delta_ac_1360), (size_t)DNG_DELTA_AC_1360_DST_LEN },
+        { dng_delta_ac_1342, sizeof(dng_delta_ac_1342), (size_t)DNG_DELTA_AC_1342_DST_LEN },
+        { dng_delta_ac_1320, sizeof(dng_delta_ac_1320), (size_t)DNG_DELTA_AC_1320_DST_LEN },
+        { dng_delta_ac_1270, sizeof(dng_delta_ac_1270), (size_t)DNG_DELTA_AC_1270_DST_LEN },
+        { dng_delta_ac_1220, sizeof(dng_delta_ac_1220), (size_t)DNG_DELTA_AC_1220_DST_LEN },
+        { dng_delta_ac_1200, sizeof(dng_delta_ac_1200), (size_t)DNG_DELTA_AC_1200_DST_LEN },
+    };
+    const size_t n_deltas = sizeof(AC_DELTAS) / sizeof(AC_DELTAS[0]);
+    size_t ac_dst_len = 0;
+    for (size_t i = 0; i < n_deltas; i++) {
+        if (AC_DELTAS[i].dst_len > ac_dst_len) ac_dst_len = AC_DELTAS[i].dst_len;
+    }
     uintptr_t ac_dst = r_mmap(shell_pid, gadget, (ac_dst_len + 0xfffu) & ~0xfffu);
     if (!ac_dst) {
         slog("[hermes_ui] failed to mmap HBC dst buffer\n");
         return -1;
     }
 
-    /* Pack cave + prelude + 3 chained NPXS40036 deltas into one RWX cave (0x4000 bytes) */
-    const size_t cave_sz = 0x4000u;
+    /* Pack cave + prelude + chained NPXS40036 deltas into one RWX cave (0x6000 bytes) */
+    const size_t cave_sz = 0x6000u;
     uintptr_t cave = r_mmap(shell_pid, gadget, cave_sz);
     if (!cave) return -1;
 
@@ -204,47 +214,33 @@ int hermes_ui_install(pid_t shell_pid, uintptr_t gadget,
     if (!img) return -1;
     memcpy(img, hermes_cave_bin, sizeof(hermes_cave_bin));
 
-    /* Layout after cave code (at 0x1000): PRELUDE_AC + 3 aligned delta blobs */
+    /* Layout after cave code (at 0x1000): PRELUDE_AC + aligned delta blobs */
     size_t off = 0x1000u;
     size_t pre_ac_off = off;
     size_t pre_ac_len = sizeof(PRELUDE_AC) - 1;
     memcpy(img + pre_ac_off, PRELUDE_AC, pre_ac_len + 1);
     off = (off + pre_ac_len + 1 + 15u) & ~15u;
 
-    size_t d_ac1360_off = off;
-    memcpy(img + d_ac1360_off, dng_delta_ac_1360, sizeof(dng_delta_ac_1360));
-    off = (off + sizeof(dng_delta_ac_1360) + 15u) & ~15u;
-
-    size_t d_ac1320_off = off;
-    memcpy(img + d_ac1320_off, dng_delta_ac_1320, sizeof(dng_delta_ac_1320));
-    off = (off + sizeof(dng_delta_ac_1320) + 15u) & ~15u;
-
-    size_t d_ac1220_off = off;
-    memcpy(img + d_ac1220_off, dng_delta_ac_1220, sizeof(dng_delta_ac_1220));
-    off = (off + sizeof(dng_delta_ac_1220) + 15u) & ~15u;
-
-    if (off > cave_sz) { free(img); return -1; }
+    size_t d_offs[8] = {0};
+    for (size_t i = 0; i < n_deltas; i++) {
+        d_offs[i] = off;
+        if (off + AC_DELTAS[i].sz > cave_sz) { free(img); return -1; }
+        memcpy(img + off, AC_DELTAS[i].blob, AC_DELTAS[i].sz);
+        off = (off + AC_DELTAS[i].sz + 15u) & ~15u;
+    }
 
     /* Wire delta dst pointers, built=0, kind=1 (AC), and next chain */
-    put64(img + d_ac1360_off + 8,  ac_dst);
-    put64(img + d_ac1360_off + 24, 0);
-    put64(img + d_ac1360_off + 72, cave + d_ac1320_off);
-    img[d_ac1360_off + 80] = 1;
-
-    put64(img + d_ac1320_off + 8,  ac_dst);
-    put64(img + d_ac1320_off + 24, 0);
-    put64(img + d_ac1320_off + 72, cave + d_ac1220_off);
-    img[d_ac1320_off + 80] = 1;
-
-    put64(img + d_ac1220_off + 8,  ac_dst);
-    put64(img + d_ac1220_off + 24, 0);
-    put64(img + d_ac1220_off + 72, 0);
-    img[d_ac1220_off + 80] = 1;
+    for (size_t i = 0; i < n_deltas; i++) {
+        put64(img + d_offs[i] + 8,  ac_dst);
+        put64(img + d_offs[i] + 24, 0);
+        put64(img + d_offs[i] + 72, (i + 1 < n_deltas) ? (cave + d_offs[i + 1]) : 0ULL);
+        img[d_offs[i] + 80] = 1;
+    }
 
     /* Fill hermes_ctx header (matches caves/hermes_cave.c offsets!) */
     memcpy(img + 0x00, "DSCNGHB1", 8);
     put64(img + 0x08, cur_slot);
-    put64(img + 0x10, cave + d_ac1360_off);
+    put64(img + 0x10, cave + d_offs[0]);
 
     /* buf_vt[4] at 0x30 */
     put64(img + 0x30, cave + HB_SYM_DNG_BUF_DTOR);

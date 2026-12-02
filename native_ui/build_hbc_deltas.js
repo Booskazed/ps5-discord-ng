@@ -40,33 +40,34 @@ function encLoadConstString(reg, strId) {
   }
 }
 
-function patchVoiceChatPanel(inPath, fidMore, fidButtons, moreIp, envSlots, label) {
+function patchVoiceChatPanel(inPath, fidMore, fidButtons, moreIp, envSlots, label, regBase = 20) {
   const h = new HBC(inPath);
   const strInitId    = h.header.stringCount;     // "__dngVcInit"
   const strButtonsId = h.header.stringCount + 1; // "__dngVcButtons"
 
-  // --- Hook 1: More module factory at moreIp (78 bytes, uses dead r20..r24, frame=34) ---
+  // --- Hook 1: More module factory at moreIp (78 bytes, uses dead regBase..regBase+4) ---
   const fMore = h.functions[fidMore];
   const origMore = Buffer.from(h.buf.subarray(fMore.offset, fMore.offset + fMore.size));
   const insMore = h.disassemble(fidMore);
   const ccMore = insMore.find(i => i.ip === moreIp && i.op === 'CreateClosure');
   if (!ccMore) throw new Error(`${label}: F${fidMore} ip ${moreIp} is not CreateClosure`);
 
+  const rGlob = regBase, rKey = regBase + 1, rFn = regBase + 2, rArr = regBase + 3, rTmp = regBase + 4;
   const moreParts = [
-    Buffer.from([byName.NewArray.code, 23, envSlots.length, 0]),
+    Buffer.from([byName.NewArray.code, rArr, envSlots.length, 0]),
   ];
   for (let idx = 0; idx < envSlots.length; idx++) {
     moreParts.push(Buffer.from([
-      byName.LoadFromEnvironment.code, 24, 1, envSlots[idx],
-      byName.PutOwnByIndex.code, 23, 24, idx,
+      byName.LoadFromEnvironment.code, rTmp, 1, envSlots[idx],
+      byName.PutOwnByIndex.code, rArr, rTmp, idx,
     ]));
   }
-  const callInit = Buffer.from([byName.Call2.code, 22, 22, 0, 23]);
+  const callInit = Buffer.from([byName.Call2.code, rFn, rFn, 0, rArr]);
   moreParts.push(
-    Buffer.from([byName.GetGlobalObject.code, 20]),
-    encLoadConstString(21, strInitId),
-    Buffer.from([byName.GetByVal.code, 22, 20, 21]),
-    Buffer.from([byName.JmpFalse.code, 3 + callInit.length, 22]),
+    Buffer.from([byName.GetGlobalObject.code, rGlob]),
+    encLoadConstString(rKey, strInitId),
+    Buffer.from([byName.GetByVal.code, rFn, rGlob, rKey]),
+    Buffer.from([byName.JmpFalse.code, 3 + callInit.length, rFn]),
     callInit,
   );
   const hookMore = Buffer.concat(moreParts);
@@ -122,8 +123,11 @@ function patchVoiceChatPanel(inPath, fidMore, fidButtons, moreIp, envSlots, labe
 
 const results = [
   patchVoiceChatPanel(path.join(KB_SPRX, '13.60/rnps/NPXS40036.hbc'), 40853, 40827, 656, [1, 2, 16, 19, 7, 5, 15], 'ac_1360'),
+  patchVoiceChatPanel(path.join(KB_SPRX, '13.42/rnps/NPXS40036.hbc'), 40853, 40827, 656, [1, 2, 16, 19, 7, 5, 15], 'ac_1342'),
   patchVoiceChatPanel(path.join(KB_SPRX, '13.20/rnps/NPXS40036.hbc'), 40757, 40731, 656, [1, 2, 16, 19, 7, 5, 15], 'ac_1320'),
+  patchVoiceChatPanel(path.join(KB_SPRX, '12.70/rnps/NPXS40036.hbc'), 39269, 39243, 641, [1, 2, 15, 18, 7, 5, 14], 'ac_1270'),
   patchVoiceChatPanel(path.join(KB_SPRX, '12.20/rnps/NPXS40036.hbc'), 39237, 39211, 641, [1, 2, 15, 18, 7, 5, 14], 'ac_1220'),
+  patchVoiceChatPanel(path.join(KB_SPRX, '12.00/rnps/NPXS40036.hbc'), 39221, 39195, 263, [0, 1, 10, 12, 6, 4, 9],  'ac_1200', 14),
 ];
 
 const lines = [
