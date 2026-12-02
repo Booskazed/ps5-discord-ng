@@ -251,6 +251,7 @@ struct media_ctx {
     uint32_t video_ssrc;
     uint32_t audio_ssrc;
     std::atomic<int> stop{0};
+    std::atomic<int> video_dead{0};
 };
 
 static void *video_pump_thread(void *arg) {
@@ -298,7 +299,8 @@ static void *video_pump_thread(void *arg) {
             continue;
         }
         if (n < 0) {
-            slog("[video] ReadVideo fatal error %#x\n", n);
+            slog("[video] ReadVideo ended (%#x) — pausing stream until a game resumes\n", n);
+            m->video_dead.store(1);
             break;
         }
 
@@ -442,6 +444,8 @@ static void *stream_session_thread(void *arg) {
     media_ctx mctx;
     pthread_t v_thr = 0, a_thr = 0;
     int pumps_started = 0;
+    int cap_paused_for_game = 0;
+    uint64_t next_reopen_ms = 0;
 
     uint32_t audio_ssrc = 0, video_ssrc = 0, rtx_ssrc = 0;
     uint64_t hb_interval = 15000;
@@ -481,6 +485,41 @@ static void *stream_session_thread(void *arg) {
             };
             ws_send_json(vws, hb);
             last_hb = t;
+        }
+
+        /* Handle game closed (ReadVideo 0x81950009): pause on Discord & poll for next game */
+        if (pumps_started && mctx.video_dead.load()) {
+            mctx.stop.store(1);
+            if (v_thr) { pthread_join(v_thr, NULL); v_thr = 0; }
+            if (a_thr) { pthread_join(a_thr, NULL); a_thr = 0; }
+            if (cap) { stream_avcap_close(cap); cap = NULL; }
+            pumps_started = 0;
+            cap_paused_for_game = 1;
+            next_reopen_ms = t + 1500;
+            g_want_paused.store(1);
+            pthread_mutex_lock(&g_mtx);
+            g_st.paused = 1;
+            g_st.live_fps = 0;
+            g_st.live_video_kbps = 0;
+            pthread_mutex_unlock(&g_mtx);
+            slog("[stream] Game closed -> OP 22 STREAM_SET_PAUSED (paused=true), waiting for game\n");
+        } else if (cap_paused_for_game && t >= next_reopen_ms) {
+            next_reopen_ms = t + 1500;
+            cap = stream_avcap_open(&cfg);
+            if (cap) {
+                mctx.cap = cap;
+                mctx.stop.store(0);
+                mctx.video_dead.store(0);
+                pthread_create(&v_thr, NULL, video_pump_thread, &mctx);
+                pthread_create(&a_thr, NULL, audio_pump_thread, &mctx);
+                pumps_started = 1;
+                cap_paused_for_game = 0;
+                g_want_paused.store(0);
+                pthread_mutex_lock(&g_mtx);
+                g_st.paused = 0;
+                pthread_mutex_unlock(&g_mtx);
+                slog("[stream] Game reopened -> OP 22 STREAM_SET_PAUSED (paused=false)\n");
+            }
         }
 
         uint8_t op_ws = 0;
@@ -655,6 +694,7 @@ static void *stream_session_thread(void *arg) {
                         mctx.video_ssrc = video_ssrc;
                         mctx.audio_ssrc = audio_ssrc;
                         mctx.stop.store(0);
+                        mctx.video_dead.store(0);
 
                         pthread_create(&v_thr, NULL, video_pump_thread, &mctx);
                         pthread_create(&a_thr, NULL, audio_pump_thread, &mctx);
@@ -894,7 +934,20 @@ static void *main_gw_thread(void *arg) {
                         {"preferred_region", nullptr}
                     }}
                 };
-                if (use_bridge_now) bridge_send_json(sc); else ws_send_json(ws, sc);
+                if (use_bridge_now) {
+                    int brc = bridge_send_json(sc);
+                    dd_bridge_ctx bctx;
+                    if (bridge_read(&bctx) == 0) {
+                        slog("[bridge] after send(rc=%d): gw_ws=%#lx gw_send=%llu ws_poll=%llu cmd_sent=%llu ready=%u\n",
+                             brc, (unsigned long)bctx.gw_ws,
+                             (unsigned long long)bctx.cnt_gw_send,
+                             (unsigned long long)bctx.cnt_ws_poll,
+                             (unsigned long long)bctx.cnt_cmd_sent,
+                             bctx.cmd_ready);
+                    }
+                } else {
+                    ws_send_json(ws, sc);
+                }
             }
             int want_pause = g_want_paused.exchange(-1);
             std::string pause_key;
