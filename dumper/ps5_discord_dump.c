@@ -305,6 +305,49 @@ static const uint8_t *mem_find(const uint8_t *hay, size_t hlen, const void *ndl,
     return NULL;
 }
 
+static int scan_buffer_for_ac(pid_t pid, uint64_t base_addr, uint64_t map_end,
+                              const uint8_t *buf, size_t len,
+                              uint8_t **out_hbc, size_t *out_len) {
+    static const uint8_t HBC_MAGIC[8] = { 0xc6, 0x1f, 0xbc, 0x03, 0xc1, 0x03, 0x19, 0x1f };
+    const size_t CHUNK = 0x40000u;
+    const uint8_t *hit = buf;
+    size_t rem = len;
+    while ((hit = mem_find(hit, rem, HBC_MAGIC, 8)) != NULL) {
+        uint64_t haddr = base_addr + (uint64_t)(hit - buf);
+        uint8_t hdr[40];
+        if (haddr + 40 <= map_end && mdbg_copyout(pid, (intptr_t)haddr, hdr, 40) == 0) {
+            uint32_t ver = 0, flen = 0;
+            memcpy(&ver, hdr + 8, 4);
+            memcpy(&flen, hdr + 32, 4);
+            if (ver >= 70 && ver <= 120 && flen >= 0x200000u && flen <= 0x1400000u && haddr + flen <= map_end) {
+                uint8_t *hbc = (uint8_t *)malloc(flen);
+                if (hbc) {
+                    int ok = 1;
+                    for (size_t o = 0; o < flen; o += CHUNK) {
+                        size_t cn = (flen - o > CHUNK) ? CHUNK : (flen - o);
+                        if (mdbg_copyout(pid, (intptr_t)(haddr + o), hbc + o, cn) != 0) { ok = 0; break; }
+                    }
+                    if (ok &&
+                        !mem_find(hbc, flen, "__dngVcInit", 11) &&
+                        mem_find(hbc, flen, "RealTimeCommunicationCard", 25) &&
+                        mem_find(hbc, flen, "exit-party-cta-button", 21) &&
+                        mem_find(hbc, flen, "option-cta-button", 17)) {
+                        *out_hbc = hbc;
+                        *out_len = flen;
+                        return 1;
+                    }
+                    free(hbc);
+                }
+            }
+        }
+        size_t adv = (size_t)(hit - buf) + 8;
+        if (adv >= len) break;
+        hit = buf + adv;
+        rem = len - adv;
+    }
+    return 0;
+}
+
 static uint8_t *dump_npxs40036_from_shellui(size_t *out_len) {
     *out_len = 0;
     pid_t pid = find_pid("SceShellUI");
@@ -317,8 +360,8 @@ static uint8_t *dump_npxs40036_from_shellui(size_t *out_len) {
     if (!vbuf) return NULL;
     if (sysctl(mib, 4, vbuf, &sz, NULL, 0) != 0) { free(vbuf); return NULL; }
 
-    static const uint8_t HBC_MAGIC[8] = { 0xc6, 0x1f, 0xbc, 0x03, 0xc1, 0x03, 0x19, 0x1f };
     const size_t CHUNK = 0x40000u;
+    const size_t PAGE  = 0x4000u;
     uint8_t *tmp = (uint8_t *)malloc(CHUNK);
     if (!tmp) { free(vbuf); return NULL; }
 
@@ -333,41 +376,16 @@ static uint8_t *dump_npxs40036_from_shellui(size_t *out_len) {
         if ((kve->kve_protection & KVME_PROT_READ) && rsz >= 0x200000ULL && rsz <= 0x80000000ULL) {
             for (uint64_t pos = start; pos < end && !result; pos += CHUNK) {
                 size_t n = (end - pos > CHUNK) ? CHUNK : (size_t)(end - pos);
-                if (mdbg_copyout(pid, (intptr_t)pos, tmp, n) != 0) continue;
-                const uint8_t *hit = tmp;
-                size_t rem = n;
-                while ((hit = mem_find(hit, rem, HBC_MAGIC, 8)) != NULL) {
-                    uint64_t haddr = pos + (uint64_t)(hit - tmp);
-                    uint8_t hdr[40];
-                    if (haddr + 40 <= end && mdbg_copyout(pid, (intptr_t)haddr, hdr, 40) == 0) {
-                        uint32_t ver = 0, flen = 0;
-                        memcpy(&ver, hdr + 8, 4);
-                        memcpy(&flen, hdr + 32, 4);
-                        if (ver >= 70 && ver <= 120 && flen >= 0x200000u && flen <= 0x1400000u && haddr + flen <= end) {
-                            uint8_t *hbc = (uint8_t *)malloc(flen);
-                            if (hbc) {
-                                int ok = 1;
-                                for (size_t o = 0; o < flen; o += CHUNK) {
-                                    size_t cn = (flen - o > CHUNK) ? CHUNK : (flen - o);
-                                    if (mdbg_copyout(pid, (intptr_t)(haddr + o), hbc + o, cn) != 0) { ok = 0; break; }
-                                }
-                                if (ok &&
-                                    !mem_find(hbc, flen, "__dngVcInit", 11) &&
-                                    mem_find(hbc, flen, "RealTimeCommunicationCard", 25) &&
-                                    mem_find(hbc, flen, "exit-party-cta-button", 21) &&
-                                    mem_find(hbc, flen, "option-cta-button", 17)) {
-                                    result = hbc;
-                                    *out_len = flen;
-                                    break;
-                                }
-                                free(hbc);
-                            }
+                if (mdbg_copyout(pid, (intptr_t)pos, tmp, n) == 0) {
+                    scan_buffer_for_ac(pid, pos, end, tmp, n, &result, out_len);
+                } else {
+                    /* Sparse region (e.g. SceMimalloc guard pages): fall back to 16KB PS5 pages */
+                    for (uint64_t p = pos; p < pos + n && !result; p += PAGE) {
+                        size_t pn = (pos + n - p > PAGE) ? PAGE : (size_t)(pos + n - p);
+                        if (mdbg_copyout(pid, (intptr_t)p, tmp, pn) == 0) {
+                            scan_buffer_for_ac(pid, p, end, tmp, pn, &result, out_len);
                         }
                     }
-                    size_t adv = (size_t)(hit - tmp) + 8;
-                    if (adv >= n) break;
-                    hit = tmp + adv;
-                    rem = n - adv;
                 }
             }
         }
