@@ -535,6 +535,196 @@ static int read_token_config(char *tok_out, size_t tok_cap, char *type_out, size
     return 0;
 }
 
+typedef struct dng_notify_req { char u[45]; char message[3075]; } dng_notify_req_t;
+extern int sceKernelSendNotificationRequest(int, dng_notify_req_t *, size_t, int);
+
+static void dng_notify(const char *fmt, ...) {
+    dng_notify_req_t req;
+    memset(&req, 0, sizeof(req));
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(req.message, sizeof(req.message), fmt, ap);
+    va_end(ap);
+    sceKernelSendNotificationRequest(0, &req, sizeof(req), 0);
+}
+
+static void write_state_file(pid_t shell_pid, pid_t party_pid,
+                             uintptr_t da_base, uintptr_t mono_base, uintptr_t sh_cave,
+                             uintptr_t pd_base, uintptr_t pd_cave) {
+    FILE *sf = fopen(STATE_PATH, "wb");
+    if (sf) {
+        fprintf(sf, "shell_pid=%d\nparty_pid=%d\nda_base=0x%lx\nmono_base=0x%lx\nsh_cave=0x%lx\npd_base=0x%lx\npd_cave=0x%lx\n",
+                shell_pid, party_pid, (unsigned long)da_base, (unsigned long)mono_base,
+                (unsigned long)sh_cave, (unsigned long)pd_base, (unsigned long)pd_cave);
+        fclose(sf);
+    }
+}
+
+static int install_shellui(pid_t shell_pid, const struct fw_profile *fw,
+                           const char *token, const char *tok_type, uint32_t raw_mode,
+                           uintptr_t *da_out, uintptr_t *mono_out, uintptr_t *cave_out) {
+    if (sys_ptrace(PT_ATTACH, shell_pid, 0, 0) || waitpid(shell_pid, 0, 0) == -1) {
+        dlog("FAIL attach SceShellUI (pid=%d)\n", shell_pid);
+        return -1;
+    }
+
+    uint32_t h_da = 0, h_mono = 0;
+    if (kernel_dynlib_handle(shell_pid, "Sce.Vsh.DiscordAccessor.dll.sprx", &h_da) ||
+        kernel_dynlib_handle(shell_pid, "libmonosgen-2.0.sprx", &h_mono)) {
+        dlog("FAIL dynlib handle in SceShellUI\n");
+        sys_ptrace(PT_DETACH, shell_pid, 0, 0);
+        return -1;
+    }
+    uintptr_t da_base = kernel_dynlib_mapbase_addr(shell_pid, h_da);
+    uintptr_t mono_base = kernel_dynlib_mapbase_addr(shell_pid, h_mono);
+    uintptr_t g = gadget_of(shell_pid);
+    dlog("SceShellUI: pid=%d da=%#lx mono=%#lx gadget=%#lx\n",
+         shell_pid, (unsigned long)da_base, (unsigned long)mono_base, (unsigned long)g);
+    if (!da_base || !mono_base || !g) {
+        sys_ptrace(PT_DETACH, shell_pid, 0, 0);
+        return -1;
+    }
+    uintptr_t sh_cave = remote_mmap_rwx(shell_pid, g, SH_CAVE_SIZE);
+    if (!sh_cave) {
+        sys_ptrace(PT_DETACH, shell_pid, 0, 0);
+        return -1;
+    }
+    dlog("SceShellUI RWX cave @%#lx\n", (unsigned long)sh_cave);
+
+    uint8_t *img = calloc(1, SH_CAVE_SIZE);
+    memcpy(img, shellui_cave_bin, sizeof(shellui_cave_bin));
+
+    /* Trampoline 1: GetAvailabilityInfo (first 20 bytes) */
+    uint8_t *t1 = img + TRAMP_GET_AVAIL_OFF;
+    const uint8_t t1_head[7] = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53};
+    memcpy(t1, t1_head, 7); t1 += 7;
+    *t1++ = 0x48; *t1++ = 0xb8; put64(t1, da_base + fw->da_avail_flag); t1 += 8;
+    *t1++ = 0x80; *t1++ = 0x38; *t1++ = 0x00;
+    const uint8_t t1_mid[6] = {0x49,0x89,0xf6,0x48,0x89,0xfb};
+    memcpy(t1, t1_mid, 6); t1 += 6;
+    make_abs_jmp14(t1, da_base + fw->da_get_avail + 20, 14);
+
+    /* Trampoline 2: sceMsgSendTextMessageDiscord (first 16 bytes) */
+    const uint8_t orig_send[16] = {0x55,0x48,0x8b,0xec,0x48,0x83,0xec,0x10,0x48,0x89,0x7d,0xf8,0x48,0x89,0x75,0xf0};
+    uint8_t *t2 = img + TRAMP_SEND_TEXT_OFF;
+    memcpy(t2, orig_send, 16);
+    make_abs_jmp14(t2 + 16, da_base + fw->da_send_text + 16, 14);
+
+    /* Populate shellui_ctx at offset 0 (DSCNGSH2 — no gateway frame log) */
+    memcpy(img + 0x00, "DSCNGSH2", 8);
+    put64(img + 0x08, da_base);
+    put64(img + 0x10, mono_base + fw->mono_domain_get);
+    put64(img + 0x18, mono_base + fw->mono_string_new);
+    put64(img + 0x20, mono_base + fw->mono_wbarrier);
+    put64(img + 0x28, sh_cave + TRAMP_GET_AVAIL_OFF);
+    put64(img + 0x30, sh_cave + TRAMP_SEND_TEXT_OFF);
+    put64(img + 0x38, da_base + fw->da_on_np_state);
+    put32(img + 0x78, raw_mode);
+    put32(img + 0x7c, fw->csus_is_dword);
+    memcpy(img + 0x80, token, strlen(token) + 1);
+    memcpy(img + 0x180, tok_type, strlen(tok_type) + 1);
+
+    if (remote_write_d(shell_pid, sh_cave, img, SH_CAVE_SIZE)) {
+        dlog("FAIL write SceShellUI cave\n");
+        free(img);
+        sys_ptrace(PT_DETACH, shell_pid, 0, 0);
+        return -1;
+    }
+    free(img);
+
+    const uint8_t o_signin[14] = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x28,0x4c};
+    const uint8_t o_chk[14]    = {0x55,0x48,0x89,0xe5,0x53,0x48,0x83,0xec,0x68,0x48,0x89,0x7d,0xe8,0x48};
+    const uint8_t o_tok[14]    = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x28,0x4c};
+    const uint8_t o_link[14]   = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x48,0x83,0xec,0x70,0x4c,0x8b,0x35};
+
+    patch_fn(shell_pid, da_base + fw->da_is_signin,   o_signin,   14, sh_cave + SH_SYM_HOOK_IS_SIGNIN,   "da_is_signin");
+    patch_fn(shell_pid, da_base + fw->da_check_avail, o_chk,      14, sh_cave + SH_SYM_HOOK_CHECK_AVAIL, "da_check_avail");
+    patch_fn(shell_pid, da_base + fw->da_get_avail,   fw->o_geta, 20, sh_cave + SH_SYM_HOOK_GET_AVAIL,   "da_get_avail");
+    patch_fn(shell_pid, da_base + fw->da_get_token,   o_tok,      14, sh_cave + SH_SYM_HOOK_GET_TOKEN,   "da_get_token");
+    patch_fn(shell_pid, da_base + fw->da_send_text,   orig_send,  16, sh_cave + SH_SYM_HOOK_SEND_TEXT,   "da_send_text");
+    patch_fn(shell_pid, da_base + fw->da_get_link_st, o_link,     14, sh_cave + SH_SYM_HOOK_KEEP_ALIVE,  "da_get_link_st");
+    patch_fn(shell_pid, da_base + fw->da_get_csus_st, fw->o_csus, 15, sh_cave + SH_SYM_HOOK_KEEP_ALIVE,  "da_get_csus_st");
+
+    if (hermes_ui_install(shell_pid, g, remote_mmap_rwx, remote_read, remote_write_d) == 0) {
+        dlog("Hermes Voice Chat Go Live UI hook installed\n");
+    } else {
+        dlog("WARN: Hermes UI hook skipped (web UI fallback on :%d)\n", SETUP_HTTP_PORT);
+    }
+
+    sys_ptrace(PT_DETACH, shell_pid, 0, 0);
+    dlog("SceShellUI detached OK\n");
+    if (da_out) *da_out = da_base;
+    if (mono_out) *mono_out = mono_base;
+    if (cave_out) *cave_out = sh_cave;
+    return 0;
+}
+
+static int install_party(pid_t party_pid, const struct fw_profile *fw,
+                         const char *token, const char *tok_type,
+                         uintptr_t *pd_out, uintptr_t *cave_out) {
+    if (sys_ptrace(PT_ATTACH, party_pid, 0, 0) || waitpid(party_pid, 0, 0) == -1) {
+        dlog("FAIL attach ScePartyDaemon (pid=%d)\n", party_pid);
+        return -1;
+    }
+
+    uintptr_t pd_base = kernel_dynlib_mapbase_addr(party_pid, 0);
+    uintptr_t g = gadget_of(party_pid);
+    dlog("ScePartyDaemon: pid=%d eboot=%#lx gadget=%#lx\n",
+         party_pid, (unsigned long)pd_base, (unsigned long)g);
+    if (!pd_base || !g) {
+        sys_ptrace(PT_DETACH, party_pid, 0, 0);
+        return -1;
+    }
+    uintptr_t pd_cave = remote_mmap_rwx(party_pid, g, PD_CAVE_SIZE);
+    if (!pd_cave) {
+        sys_ptrace(PT_DETACH, party_pid, 0, 0);
+        return -1;
+    }
+    dlog("ScePartyDaemon RWX cave @%#lx\n", (unsigned long)pd_cave);
+
+    uint8_t *img = calloc(1, PD_CAVE_SIZE);
+    memcpy(img, party_cave_bin, sizeof(party_cave_bin));
+
+    /* Trampoline: GetUserContext (first 18 bytes) */
+    uint8_t *tu = img + TRAMP_USERCTX_OFF;
+    const uint8_t tu_head[11] = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x48,0x83,0xec,0x20};
+    memcpy(tu, tu_head, 11); tu += 11;
+    *tu++ = 0x49; *tu++ = 0xbe; put64(tu, pd_base + fw->pd_canary_ptr); tu += 8;
+    *tu++ = 0x4d; *tu++ = 0x8b; *tu++ = 0x36;
+    make_abs_jmp14(tu, pd_base + fw->pd_get_userctx + 18, 14);
+
+    memcpy(img + 0x00, "DSCNGPD1", 8);
+    put64(img + 0x08, pd_base);
+    put64(img + 0x10, pd_base + fw->pd_on_csus);
+    put64(img + 0x18, pd_base + fw->pd_str_assign);
+    put64(img + 0x20, pd_base + fw->pd_get_sec);
+    put64(img + 0x28, pd_cave + TRAMP_USERCTX_OFF);
+    put32(img + 0x4c, fw->csus_is_dword);
+    memcpy(img + 0x50, token, strlen(token) + 1);
+    memcpy(img + 0x150, tok_type, strlen(tok_type) + 1);
+
+    if (remote_write_d(party_pid, pd_cave, img, PD_CAVE_SIZE)) {
+        dlog("FAIL write ScePartyDaemon cave\n");
+        free(img);
+        sys_ptrace(PT_DETACH, party_pid, 0, 0);
+        return -1;
+    }
+    free(img);
+
+    const uint8_t o_join[14] = {0x55,0x48,0x89,0xe5,0x53,0x50,0x83,0x7f,0x18,0x00,0x74,0x14,0x48,0x8d};
+    const uint8_t o_tjob[14] = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x41,0x54,0x53,0x48,0x83,0xec};
+
+    patch_fn(party_pid, pd_base + fw->pd_join_start,  o_join,     14, pd_cave + PD_SYM_HOOK_JOIN_START,   "pd_join_start");
+    patch_fn(party_pid, pd_base + fw->pd_get_userctx, fw->o_uctx, 18, pd_cave + PD_SYM_HOOK_GET_USER_CTX, "pd_get_user_ctx");
+    patch_fn(party_pid, pd_base + fw->pd_token_job,   o_tjob,     14, pd_cave + PD_SYM_HOOK_TOKEN_JOB_RUN,"pd_token_job");
+
+    sys_ptrace(PT_DETACH, party_pid, 0, 0);
+    dlog("ScePartyDaemon detached OK\n");
+    if (pd_out) *pd_out = pd_base;
+    if (cave_out) *cave_out = pd_cave;
+    return 0;
+}
+
 int main(void) {
     mkdir(DATA_DIR, 0700);
     chmod(DATA_DIR, 0700);
@@ -615,155 +805,12 @@ int main(void) {
     uintptr_t pd_base = 0, pd_cave = 0;
 
     /* ---- 1. Install into SceShellUI ---- */
-    if (sys_ptrace(PT_ATTACH, shell_pid, 0, 0) || waitpid(shell_pid, 0, 0) == -1) {
-        dlog("FAIL attach SceShellUI\n");
+    if (install_shellui(shell_pid, fw, token, tok_type, raw_mode, &da_base, &mono_base, &sh_cave) != 0)
         goto done;
-    }
-    {
-        uint32_t h_da = 0, h_mono = 0;
-        if (kernel_dynlib_handle(shell_pid, "Sce.Vsh.DiscordAccessor.dll.sprx", &h_da) ||
-            kernel_dynlib_handle(shell_pid, "libmonosgen-2.0.sprx", &h_mono)) {
-            dlog("FAIL dynlib handle in SceShellUI\n");
-            sys_ptrace(PT_DETACH, shell_pid, 0, 0);
-            goto done;
-        }
-        da_base = kernel_dynlib_mapbase_addr(shell_pid, h_da);
-        mono_base = kernel_dynlib_mapbase_addr(shell_pid, h_mono);
-        uintptr_t g = gadget_of(shell_pid);
-        dlog("SceShellUI: da=%#lx mono=%#lx gadget=%#lx\n",
-             (unsigned long)da_base, (unsigned long)mono_base, (unsigned long)g);
-        if (!da_base || !mono_base || !g) {
-            sys_ptrace(PT_DETACH, shell_pid, 0, 0);
-            goto done;
-        }
-        sh_cave = remote_mmap_rwx(shell_pid, g, SH_CAVE_SIZE);
-        if (!sh_cave) {
-            sys_ptrace(PT_DETACH, shell_pid, 0, 0);
-            goto done;
-        }
-        dlog("SceShellUI RWX cave @%#lx\n", (unsigned long)sh_cave);
-
-        uint8_t *img = calloc(1, SH_CAVE_SIZE);
-        memcpy(img, shellui_cave_bin, sizeof(shellui_cave_bin));
-
-        /* Trampoline 1: GetAvailabilityInfo (first 20 bytes) */
-        uint8_t *t1 = img + TRAMP_GET_AVAIL_OFF;
-        const uint8_t t1_head[7] = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53};
-        memcpy(t1, t1_head, 7); t1 += 7;
-        *t1++ = 0x48; *t1++ = 0xb8; put64(t1, da_base + fw->da_avail_flag); t1 += 8;
-        *t1++ = 0x80; *t1++ = 0x38; *t1++ = 0x00;
-        const uint8_t t1_mid[6] = {0x49,0x89,0xf6,0x48,0x89,0xfb};
-        memcpy(t1, t1_mid, 6); t1 += 6;
-        make_abs_jmp14(t1, da_base + fw->da_get_avail + 20, 14);
-
-        /* Trampoline 2: sceMsgSendTextMessageDiscord (first 16 bytes) */
-        const uint8_t orig_send[16] = {0x55,0x48,0x8b,0xec,0x48,0x83,0xec,0x10,0x48,0x89,0x7d,0xf8,0x48,0x89,0x75,0xf0};
-        uint8_t *t2 = img + TRAMP_SEND_TEXT_OFF;
-        memcpy(t2, orig_send, 16);
-        make_abs_jmp14(t2 + 16, da_base + fw->da_send_text + 16, 14);
-
-        /* Populate shellui_ctx at offset 0 (DSCNGSH2 — no gateway frame log) */
-        memcpy(img + 0x00, "DSCNGSH2", 8);
-        put64(img + 0x08, da_base);
-        put64(img + 0x10, mono_base + fw->mono_domain_get);
-        put64(img + 0x18, mono_base + fw->mono_string_new);
-        put64(img + 0x20, mono_base + fw->mono_wbarrier);
-        put64(img + 0x28, sh_cave + TRAMP_GET_AVAIL_OFF);
-        put64(img + 0x30, sh_cave + TRAMP_SEND_TEXT_OFF);
-        put64(img + 0x38, da_base + fw->da_on_np_state);
-        put32(img + 0x78, raw_mode);
-        put32(img + 0x7c, fw->csus_is_dword);
-        memcpy(img + 0x80, token, strlen(token) + 1);
-        memcpy(img + 0x180, tok_type, strlen(tok_type) + 1);
-
-        if (remote_write_d(shell_pid, sh_cave, img, SH_CAVE_SIZE)) {
-            dlog("FAIL write SceShellUI cave\n");
-            free(img);
-            sys_ptrace(PT_DETACH, shell_pid, 0, 0);
-            goto done;
-        }
-        free(img);
-
-        const uint8_t o_signin[14] = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x28,0x4c};
-        const uint8_t o_chk[14]    = {0x55,0x48,0x89,0xe5,0x53,0x48,0x83,0xec,0x68,0x48,0x89,0x7d,0xe8,0x48};
-        const uint8_t o_tok[14]    = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x28,0x4c};
-        const uint8_t o_link[14]   = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x48,0x83,0xec,0x70,0x4c,0x8b,0x35};
-
-        patch_fn(shell_pid, da_base + fw->da_is_signin,   o_signin,   14, sh_cave + SH_SYM_HOOK_IS_SIGNIN,   "da_is_signin");
-        patch_fn(shell_pid, da_base + fw->da_check_avail, o_chk,      14, sh_cave + SH_SYM_HOOK_CHECK_AVAIL, "da_check_avail");
-        patch_fn(shell_pid, da_base + fw->da_get_avail,   fw->o_geta, 20, sh_cave + SH_SYM_HOOK_GET_AVAIL,   "da_get_avail");
-        patch_fn(shell_pid, da_base + fw->da_get_token,   o_tok,      14, sh_cave + SH_SYM_HOOK_GET_TOKEN,   "da_get_token");
-        patch_fn(shell_pid, da_base + fw->da_send_text,   orig_send,  16, sh_cave + SH_SYM_HOOK_SEND_TEXT,   "da_send_text");
-        patch_fn(shell_pid, da_base + fw->da_get_link_st, o_link,     14, sh_cave + SH_SYM_HOOK_KEEP_ALIVE,  "da_get_link_st");
-        patch_fn(shell_pid, da_base + fw->da_get_csus_st, fw->o_csus, 15, sh_cave + SH_SYM_HOOK_KEEP_ALIVE,  "da_get_csus_st");
-
-        if (hermes_ui_install(shell_pid, g, remote_mmap_rwx, remote_read, remote_write_d) == 0) {
-            dlog("Hermes Control Center Go Live UI hook installed\n");
-        } else {
-            dlog("WARN: Hermes UI hook skipped (web UI fallback on :%d)\n", SETUP_HTTP_PORT);
-        }
-    }
-    sys_ptrace(PT_DETACH, shell_pid, 0, 0);
-    dlog("SceShellUI detached OK\n");
 
     /* ---- 2. Install into ScePartyDaemon ---- */
-    if (sys_ptrace(PT_ATTACH, party_pid, 0, 0) || waitpid(party_pid, 0, 0) == -1) {
-        dlog("FAIL attach ScePartyDaemon\n");
+    if (install_party(party_pid, fw, token, tok_type, &pd_base, &pd_cave) != 0)
         goto done;
-    }
-    {
-        pd_base = kernel_dynlib_mapbase_addr(party_pid, 0);
-        uintptr_t g = gadget_of(party_pid);
-        dlog("ScePartyDaemon: eboot=%#lx gadget=%#lx\n", (unsigned long)pd_base, (unsigned long)g);
-        if (!pd_base || !g) {
-            sys_ptrace(PT_DETACH, party_pid, 0, 0);
-            goto done;
-        }
-        pd_cave = remote_mmap_rwx(party_pid, g, PD_CAVE_SIZE);
-        if (!pd_cave) {
-            sys_ptrace(PT_DETACH, party_pid, 0, 0);
-            goto done;
-        }
-        dlog("ScePartyDaemon RWX cave @%#lx\n", (unsigned long)pd_cave);
-
-        uint8_t *img = calloc(1, PD_CAVE_SIZE);
-        memcpy(img, party_cave_bin, sizeof(party_cave_bin));
-
-        /* Trampoline: GetUserContext (first 18 bytes) */
-        uint8_t *tu = img + TRAMP_USERCTX_OFF;
-        const uint8_t tu_head[11] = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x48,0x83,0xec,0x20};
-        memcpy(tu, tu_head, 11); tu += 11;
-        *tu++ = 0x49; *tu++ = 0xbe; put64(tu, pd_base + fw->pd_canary_ptr); tu += 8;
-        *tu++ = 0x4d; *tu++ = 0x8b; *tu++ = 0x36;
-        make_abs_jmp14(tu, pd_base + fw->pd_get_userctx + 18, 14);
-
-        memcpy(img + 0x00, "DSCNGPD1", 8);
-        put64(img + 0x08, pd_base);
-        put64(img + 0x10, pd_base + fw->pd_on_csus);
-        put64(img + 0x18, pd_base + fw->pd_str_assign);
-        put64(img + 0x20, pd_base + fw->pd_get_sec);
-        put64(img + 0x28, pd_cave + TRAMP_USERCTX_OFF);
-        put32(img + 0x4c, fw->csus_is_dword);
-        memcpy(img + 0x50, token, strlen(token) + 1);
-        memcpy(img + 0x150, tok_type, strlen(tok_type) + 1);
-
-        if (remote_write_d(party_pid, pd_cave, img, PD_CAVE_SIZE)) {
-            dlog("FAIL write ScePartyDaemon cave\n");
-            free(img);
-            sys_ptrace(PT_DETACH, party_pid, 0, 0);
-            goto done;
-        }
-        free(img);
-
-        const uint8_t o_join[14] = {0x55,0x48,0x89,0xe5,0x53,0x50,0x83,0x7f,0x18,0x00,0x74,0x14,0x48,0x8d};
-        const uint8_t o_tjob[14] = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x41,0x54,0x53,0x48,0x83,0xec};
-
-        patch_fn(party_pid, pd_base + fw->pd_join_start,  o_join,     14, pd_cave + PD_SYM_HOOK_JOIN_START,   "pd_join_start");
-        patch_fn(party_pid, pd_base + fw->pd_get_userctx, fw->o_uctx, 18, pd_cave + PD_SYM_HOOK_GET_USER_CTX, "pd_get_user_ctx");
-        patch_fn(party_pid, pd_base + fw->pd_token_job,   o_tjob,     14, pd_cave + PD_SYM_HOOK_TOKEN_JOB_RUN,"pd_token_job");
-    }
-    sys_ptrace(PT_DETACH, party_pid, 0, 0);
-    dlog("ScePartyDaemon detached OK\n");
 
     memset(token, 0, sizeof(token));
 
@@ -784,14 +831,8 @@ int main(void) {
     }
 
     /* Write state file for PC status reader */
-    FILE *sf = fopen(STATE_PATH, "wb");
-    if (sf) {
-        fprintf(sf, "shell_pid=%d\nparty_pid=%d\nda_base=0x%lx\nmono_base=0x%lx\nsh_cave=0x%lx\npd_base=0x%lx\npd_cave=0x%lx\n",
-                shell_pid, party_pid, (unsigned long)da_base, (unsigned long)mono_base,
-                (unsigned long)sh_cave, (unsigned long)pd_base, (unsigned long)pd_cave);
-        fclose(sf);
-    }
-    dlog("DONE — entering resident DAVE watcher for SceDiscordDaemon/libdiscord.sprx\n");
+    write_state_file(shell_pid, party_pid, da_base, mono_base, sh_cave, pd_base, pd_cave);
+    dlog("DONE — entering resident DAVE + ShellUI respawn watcher\n");
 
     /* Resident watcher: whenever SceDiscordDaemon loads libdiscord.sprx, patch
      * max_dave_protocol_version (+0xd6997) AND install discord_cave for
@@ -806,9 +847,83 @@ int main(void) {
                                    0x48,0x81,0xec,0xa8,0x00,0x00,0x00};
     uintptr_t last_ld_base = 0;
     int ld_miss_cnt = 0;
+    unsigned proc_tick = 0;
 
     for (;;) {
         hermes_ui_poll(shell_pid, remote_read, remote_write_d);
+
+        /* ~1 Hz crash/respawn detection for SceShellUI and ScePartyDaemon */
+        if (++proc_tick >= 40u) {
+            proc_tick = 0;
+            pid_t np = find_pid("SceShellUI");
+            if (np > 0 && np != shell_pid) {
+                dlog("SceShellUI crashed/restarted (pid %d -> %d) — waiting for modules...\n",
+                     (int)shell_pid, (int)np);
+                hermes_ui_reset();
+                /* Wait up to 30s for DiscordAccessor, libmonosgen, and libhermes to load */
+                int ready = 0;
+                for (int w = 0; w < 60; w++) {
+                    uint32_t h1 = 0, h2 = 0, h3 = 0;
+                    if (find_pid("SceShellUI") != np) break;
+                    if (kernel_dynlib_handle(np, "Sce.Vsh.DiscordAccessor.dll.sprx", &h1) == 0 &&
+                        kernel_dynlib_handle(np, "libmonosgen-2.0.sprx", &h2) == 0 &&
+                        kernel_dynlib_handle(np, "libhermes-0.11.sprx", &h3) == 0) {
+                        ready = 1;
+                        break;
+                    }
+                    usleep(500000);
+                }
+                shell_pid = np;
+                if (ready) {
+                    struct vault_creds rc;
+                    vault_zero(&rc);
+                    if (vault_load(&rc) == 0) {
+                        char rtok[256] = {0}, rtype[32] = {0};
+                        snprintf(rtok, sizeof(rtok), "%s", rc.token);
+                        if (!rc.raw_mode) snprintf(rtype, sizeof(rtype), "Bearer");
+                        uint32_t rraw = rc.raw_mode;
+                        vault_zero(&rc);
+                        int irc = install_shellui(shell_pid, fw, rtok, rtype, rraw, &da_base, &mono_base, &sh_cave);
+                        memset(rtok, 0, sizeof(rtok));
+                        if (irc == 0) {
+                            write_state_file(shell_pid, party_pid, da_base, mono_base, sh_cave, pd_base, pd_cave);
+                            dlog("Reinstalled into SceShellUI pid %d OK\n", (int)shell_pid);
+                            dng_notify("Discord NG %s: Reinstalled after ShellUI restart", DNG_VERSION);
+                        } else {
+                            dlog("FAIL reinstall into SceShellUI pid %d\n", (int)shell_pid);
+                            dng_notify("Discord NG %s: ShellUI restarted, reinstall failed", DNG_VERSION);
+                        }
+                    } else {
+                        dlog("FAIL reload vault on SceShellUI restart\n");
+                    }
+                } else {
+                    dlog("WARN: timed out waiting for SceShellUI pid %d modules\n", (int)shell_pid);
+                }
+            }
+
+            pid_t pp = find_pid("ScePartyDaemon");
+            if (pp > 0 && pp != party_pid) {
+                dlog("ScePartyDaemon restarted (pid %d -> %d) — reinstalling...\n",
+                     (int)party_pid, (int)pp);
+                usleep(1000000);
+                party_pid = pp;
+                struct vault_creds rc;
+                vault_zero(&rc);
+                if (vault_load(&rc) == 0) {
+                    char rtok[256] = {0}, rtype[32] = {0};
+                    snprintf(rtok, sizeof(rtok), "%s", rc.token);
+                    if (!rc.raw_mode) snprintf(rtype, sizeof(rtype), "Bearer");
+                    vault_zero(&rc);
+                    int irc = install_party(party_pid, fw, rtok, rtype, &pd_base, &pd_cave);
+                    memset(rtok, 0, sizeof(rtok));
+                    if (irc == 0) {
+                        write_state_file(shell_pid, party_pid, da_base, mono_base, sh_cave, pd_base, pd_cave);
+                        dlog("Reinstalled into ScePartyDaemon pid %d OK\n", (int)party_pid);
+                    }
+                }
+            }
+        }
+
         pid_t dd_pid = find_pid("SceDiscordDaemon");
         if (dd_pid > 0) {
             uint32_t h_ld = 0;

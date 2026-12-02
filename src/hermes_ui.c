@@ -26,6 +26,11 @@
 static uintptr_t g_cave_addr = 0;
 static uintptr_t g_ac_dst    = 0;
 
+void hermes_ui_reset(void) {
+    g_cave_addr = 0;
+    g_ac_dst    = 0;
+}
+
 /* Signature bytes for libhermes-0.11.sprx runtime discovery (firmware-independent) */
 static const uint8_t SIG_EVAL_P[28] = {
     0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x48,0x83,0xec,0x20,0x4c,0x8b,0x35,

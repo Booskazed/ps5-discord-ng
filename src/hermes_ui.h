@@ -22,4 +22,7 @@ int hermes_ui_install(pid_t shell_pid, uintptr_t gadget,
  * the resident watcher loop; fast no-op when idle). */
 void hermes_ui_poll(pid_t shell_pid, fn_remote_read_t r_read, fn_remote_write_t r_write);
 
+/* Clear cached cave/dst pointers when SceShellUI respawns. */
+void hermes_ui_reset(void);
+
 #endif
