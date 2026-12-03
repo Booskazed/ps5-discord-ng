@@ -10,6 +10,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "discord_ident.h"
 #include "libressl_dyn.h"
 #include "remote_auth.h"
 
@@ -265,17 +266,18 @@ static int exchange_ticket(const char *ticket, char *enc_tok_out, size_t cap,
         return -1;
     }
 
-    char req[2048];
+    char req[4096];
     int rlen = snprintf(req, sizeof(req),
         "POST /api/v9/users/@me/remote-auth/login HTTP/1.1\r\n"
         "Host: discord.com\r\n"
         "Origin: https://discord.com\r\n"
         "Referer: https://discord.com/login\r\n"
-        "Accept: */*\r\n"
-        "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\r\n"
+        "User-Agent: %s\r\n"
+        "%s"
         "Content-Type: application/json\r\n"
         "Content-Length: %d\r\n"
-        "Connection: close\r\n\r\n%s", blen, body);
+        "Connection: close\r\n\r\n%s",
+        dng_ident_user_agent(), dng_ident_rest_headers(), blen, body);
 
     if (rlen <= 0 || rlen >= (int)sizeof(req) ||
         tls_write_all(&c, (const uint8_t *)req, (size_t)rlen) != 0) {
@@ -401,8 +403,8 @@ static void *ra_worker(void *arg) {
         "Sec-WebSocket-Key: %s\r\n"
         "Sec-WebSocket-Version: 13\r\n"
         "Origin: https://discord.com\r\n"
-        "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\r\n\r\n",
-        ws_key_b64);
+        "User-Agent: %s\r\n\r\n",
+        ws_key_b64, dng_ident_user_agent());
     if (tls_write_all(&c, (const uint8_t *)upgrade, (size_t)ulen) != 0) {
         set_err("WebSocket upgrade write failed");
         goto cleanup;

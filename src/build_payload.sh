@@ -30,7 +30,7 @@ for f in main libressl_dyn vault remote_auth qr_svg setup_http presence hbc_patc
     OBJS+=("$BUILD/$f.o")
 done
 
-for f in stream_log stream_avcap stream_ws stream_dave stream_rtp stream_http; do
+for f in stream_log stream_avcap stream_ws stream_dave stream_rtp stream_http discord_ident; do
     "$CC" $CFLAGS -c "$STREAM/$f.c" -o "$BUILD/$f.o"
     OBJS+=("$BUILD/$f.o")
 done

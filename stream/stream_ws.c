@@ -1,5 +1,6 @@
 #include "stream_ws.h"
 #include "stream_log.h"
+#include "discord_ident.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -205,9 +206,9 @@ stream_ws_t *stream_ws_connect(const char *host, uint16_t port, const char *path
         "Sec-WebSocket-Key: %s\r\n"
         "Sec-WebSocket-Version: 13\r\n"
         "Origin: https://discord.com\r\n"
-        "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) discord/1.0.9175 Chrome/128.0.6613.186 Electron/32.2.2 Safari/537.36\r\n"
+        "User-Agent: %s\r\n"
         "\r\n",
-        path && path[0] ? path : "/", host, key_b64);
+        path && path[0] ? path : "/", host, key_b64, dng_ident_user_agent());
 
     if (ssl_write_all(ssl, (const uint8_t *)req, (size_t)rlen) != 0) {
         SSL_free(ssl); SSL_CTX_free(ctx); close(fd);
@@ -450,16 +451,15 @@ int stream_https_request(const char *host, const char *method, const char *path,
     if (tls_open("https", host, 443, &fd, &ctx, &ssl) != 0) return -1;
 
     size_t blen = body ? strlen(body) : 0;
-    char hdr[1536];
+    char hdr[4096];
     int hl = snprintf(hdr, sizeof(hdr),
         "%s %s HTTP/1.1\r\n"
         "Host: %s\r\n"
-        "Accept: application/json\r\n"
-        "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\r\n"
+        "User-Agent: %s\r\n"
         "%s"
         "Content-Length: %zu\r\n"
         "Connection: close\r\n\r\n",
-        method, path, host, headers ? headers : "", blen);
+        method, path, host, dng_ident_user_agent(), headers ? headers : "", blen);
     int status = -1;
     char *resp = NULL;
     if (hl <= 0 || hl >= (int)sizeof(hdr) ||

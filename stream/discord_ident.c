@@ -1,0 +1,122 @@
+#include "discord_ident.h"
+#include "stream_log.h"
+#include "stream_ws.h"
+
+#include <openssl/rand.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Chrome stable major version on Windows. Bump with each release; real users
+ * often trail by a version or two, so a slightly old value is normal. */
+#define CHROME_MAJOR "159"
+
+/* Used when discord.com/login can't be read. Bump with each release. */
+#define FALLBACK_BUILD_NUMBER 685495
+
+#define LOCALE "en-US"
+
+static pthread_once_t g_once = PTHREAD_ONCE_INIT;
+static char g_ua[160];
+static char g_identify[1024];
+static char g_rest[2048];
+
+static void uuid4(char out[37]) {
+    uint8_t b[16];
+    RAND_bytes(b, sizeof(b));
+    b[6] = (uint8_t)((b[6] & 0x0f) | 0x40);
+    b[8] = (uint8_t)((b[8] & 0x3f) | 0x80);
+    snprintf(out, 37, "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+             b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+             b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]);
+}
+
+static void base64(const char *in, char *out, size_t cap) {
+    static const char tbl[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t n = strlen(in), j = 0;
+    for (size_t i = 0; i < n && j + 4 < cap; i += 3) {
+        uint32_t v = (uint32_t)(uint8_t)in[i] << 16;
+        if (i + 1 < n) v |= (uint32_t)(uint8_t)in[i + 1] << 8;
+        if (i + 2 < n) v |= (uint32_t)(uint8_t)in[i + 2];
+        out[j++] = tbl[(v >> 18) & 0x3f];
+        out[j++] = tbl[(v >> 12) & 0x3f];
+        out[j++] = i + 1 < n ? tbl[(v >> 6) & 0x3f] : '=';
+        out[j++] = i + 2 < n ? tbl[v & 0x3f] : '=';
+    }
+    out[j] = '\0';
+}
+
+/* The web app embeds its build in GLOBAL_ENV: ..."BUILD_NUMBER":"685495"... */
+static long fetch_build_number(void) {
+    char *body = NULL;
+    int st = stream_https_request("discord.com", "GET", "/login",
+        "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\r\n"
+        "Accept-Language: " LOCALE ",en;q=0.9\r\n",
+        NULL, &body, 512 * 1024);
+    long build = 0;
+    if (st == 200 && body) {
+        const char *p = strstr(body, "\"BUILD_NUMBER\":\"");
+        if (p) build = strtol(p + 16, NULL, 10);
+    }
+    free(body);
+    if (build < 100000 || build > 99999999) {
+        slog("[ident] could not read the Discord web build (HTTP %d), using %d\n", st, FALLBACK_BUILD_NUMBER);
+        return FALLBACK_BUILD_NUMBER;
+    }
+    return build;
+}
+
+/* Field order follows the web client's super properties builder. */
+static void super_props(char *out, size_t cap, long build, const char *launch_id, const char *extra) {
+    snprintf(out, cap,
+        "{\"os\":\"Windows\",\"browser\":\"Chrome\",\"device\":\"\",\"device_model_name\":\"\","
+        "\"system_locale\":\"" LOCALE "\",\"has_client_mods\":false,"
+        "\"browser_user_agent\":\"%s\",\"browser_version\":\"" CHROME_MAJOR ".0.0.0\","
+        "\"os_version\":\"10\",\"referrer\":\"\",\"referring_domain\":\"\","
+        "\"referrer_current\":\"\",\"referring_domain_current\":\"\","
+        "\"release_channel\":\"stable\",\"client_build_number\":%ld,"
+        "\"client_event_source\":null,\"client_launch_id\":\"%s\"%s}",
+        g_ua, build, launch_id, extra);
+}
+
+static void init_once(void) {
+    dng_ident_user_agent(); /* the build fetch below sends it */
+    long build = fetch_build_number();
+    char launch_id[37], heartbeat_id[37];
+    uuid4(launch_id);
+    uuid4(heartbeat_id);
+
+    super_props(g_identify, sizeof(g_identify), build, launch_id, ",\"is_fast_connect\":true");
+
+    char rest_props[1024], extra[128], b64[1400];
+    snprintf(extra, sizeof(extra),
+             ",\"client_heartbeat_session_id\":\"%s\",\"client_app_state\":\"focused\"", heartbeat_id);
+    super_props(rest_props, sizeof(rest_props), build, launch_id, extra);
+    base64(rest_props, b64, sizeof(b64));
+    snprintf(g_rest, sizeof(g_rest),
+             "Accept: */*\r\n"
+             "Accept-Language: " LOCALE ",en;q=0.9\r\n"
+             "X-Debug-Options: bugReporterEnabled\r\n"
+             "X-Discord-Locale: " LOCALE "\r\n"
+             "X-Super-Properties: %s\r\n",
+             b64);
+
+    slog("[ident] web client identity: build %ld, Chrome %s\n", build, CHROME_MAJOR);
+}
+
+void dng_ident_init(void) { pthread_once(&g_once, init_once); }
+
+const char *dng_ident_user_agent(void) {
+    /* Needed during init itself (the build fetch), so don't recurse into it. */
+    if (!g_ua[0])
+        snprintf(g_ua, sizeof(g_ua),
+                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                 "(KHTML, like Gecko) Chrome/" CHROME_MAJOR ".0.0.0 Safari/537.36");
+    return g_ua;
+}
+
+const char *dng_ident_identify_props(void) { dng_ident_init(); return g_identify; }
+
+const char *dng_ident_rest_headers(void) { dng_ident_init(); return g_rest; }
