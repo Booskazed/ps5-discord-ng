@@ -350,7 +350,7 @@ void hermes_ui_poll(pid_t shell_pid, fn_remote_read_t r_read, fn_remote_write_t 
                 int rd_ok = 1;
                 for (size_t o = 0; o < flen; ) {
                     size_t chunk = flen - o;
-                    if (chunk > 0x100000u) chunk = 0x100000u;
+                    if (chunk > 0x40000u) chunk = 0x40000u;
                     if (r_read(shell_pid, src_ptr + o, src + o, chunk) != 0) { rd_ok = 0; break; }
                     o += chunk;
                 }
@@ -363,7 +363,7 @@ void hermes_ui_poll(pid_t shell_pid, fn_remote_read_t r_read, fn_remote_write_t 
                         int wr_ok = 1;
                         for (size_t o = 0; o < patched_len; ) {
                             size_t chunk = patched_len - o;
-                            if (chunk > 0x100000u) chunk = 0x100000u;
+                            if (chunk > 0x40000u) chunk = 0x40000u;
                             if (r_write(shell_pid, g_ac_dst + o, patched + o, chunk) != 0) { wr_ok = 0; break; }
                             o += chunk;
                         }

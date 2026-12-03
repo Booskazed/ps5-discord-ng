@@ -443,10 +443,9 @@ int ps5_bridge_write(pid_t pid, uintptr_t addr, const void *buf, size_t len) {
     return rc;
 }
 
-/* Write to a live (detached) process via mdbg_copyin, falling back to brief PT_ATTACH */
+/* Write to a live (detached) process via mdbg_copyin ONLY (never PT_ATTACH while spinning). */
 static int remote_write_live(pid_t pid, uintptr_t a, const void *s, size_t l) {
-    if (mdbg_copyin(pid, s, (intptr_t)a, l) == 0) return 0;
-    return ps5_bridge_write(pid, a, s, l);
+    return mdbg_copyin(pid, s, (intptr_t)a, l);
 }
 
 static uintptr_t gadget_of(pid_t pid) {
@@ -906,6 +905,9 @@ int main(void) {
     uintptr_t last_ld_base = 0;
     int ld_miss_cnt = 0;
     unsigned proc_tick = 0;
+    time_t last_shell_restart = 0;
+    int shell_restart_burst = 0;
+    int shell_reinstall_disabled = 0;
 
     for (;;) {
         hermes_ui_poll(shell_pid, remote_read, remote_write_live);
@@ -915,47 +917,66 @@ int main(void) {
             proc_tick = 0;
             pid_t np = find_pid("SceShellUI");
             if (np > 0 && np != shell_pid) {
-                dlog("SceShellUI crashed/restarted (pid %d -> %d) — waiting for modules...\n",
-                     (int)shell_pid, (int)np);
-                hermes_ui_reset();
-                /* Wait up to 30s for DiscordAccessor, libmonosgen, and libhermes to load */
-                int ready = 0;
-                for (int w = 0; w < 60; w++) {
-                    uint32_t h1 = 0, h2 = 0, h3 = 0;
-                    if (find_pid("SceShellUI") != np) break;
-                    if (kernel_dynlib_handle(np, "Sce.Vsh.DiscordAccessor.dll.sprx", &h1) == 0 &&
-                        kernel_dynlib_handle(np, "libmonosgen-2.0.sprx", &h2) == 0 &&
-                        kernel_dynlib_handle(np, "libhermes-0.11.sprx", &h3) == 0) {
-                        ready = 1;
-                        break;
-                    }
-                    usleep(500000);
+                time_t now = time(NULL);
+                if (last_shell_restart && (now - last_shell_restart) < 60) {
+                    shell_restart_burst++;
+                } else {
+                    shell_restart_burst = 1;
                 }
+                last_shell_restart = now;
+                hermes_ui_reset();
                 shell_pid = np;
-                if (ready) {
-                    struct vault_creds rc;
-                    vault_zero(&rc);
-                    if (vault_load(&rc) == 0) {
-                        char rtok[256] = {0}, rtype[32] = {0};
-                        snprintf(rtok, sizeof(rtok), "%s", rc.token);
-                        if (!rc.raw_mode) snprintf(rtype, sizeof(rtype), "Bearer");
-                        uint32_t rraw = rc.raw_mode;
+
+                if (shell_reinstall_disabled || shell_restart_burst >= 2) {
+                    shell_reinstall_disabled = 1;
+                    dlog("CRASH-LOOP GUARD: SceShellUI restarted %d times in <60s (pid=%d) — skipping reinstall to keep ShellUI stable\n",
+                         shell_restart_burst, (int)np);
+                    dng_notify("Discord NG %s: ShellUI crash loop detected — paused auto-reinstall", DNG_VERSION);
+                } else {
+                    dlog("SceShellUI crashed/restarted (new pid=%d) — waiting for modules...\n", (int)np);
+                    /* Wait up to 30s for DiscordAccessor, libmonosgen, and libhermes to load */
+                    int ready = 0;
+                    for (int w = 0; w < 60; w++) {
+                        uint32_t h1 = 0, h2 = 0, h3 = 0;
+                        if (find_pid("SceShellUI") != np) break;
+                        if (kernel_dynlib_handle(np, "Sce.Vsh.DiscordAccessor.dll.sprx", &h1) == 0 &&
+                            kernel_dynlib_handle(np, "libmonosgen-2.0.sprx", &h2) == 0 &&
+                            kernel_dynlib_handle(np, "libhermes-0.11.sprx", &h3) == 0) {
+                            ready = 1;
+                            break;
+                        }
+                        usleep(500000);
+                    }
+                    /* Let SceShellUI finish initializing Mono/Hermes before attaching */
+                    if (ready) {
+                        usleep(3000000);
+                        if (find_pid("SceShellUI") != np) ready = 0;
+                    }
+                    if (ready) {
+                        struct vault_creds rc;
                         vault_zero(&rc);
-                        int irc = install_shellui(shell_pid, fw, rtok, rtype, rraw, &da_base, &mono_base, &sh_cave);
-                        memset(rtok, 0, sizeof(rtok));
-                        if (irc == 0) {
-                            write_state_file(shell_pid, party_pid, da_base, mono_base, sh_cave, pd_base, pd_cave);
-                            dlog("Reinstalled into SceShellUI pid %d OK\n", (int)shell_pid);
-                            dng_notify("Discord NG %s: Reinstalled after ShellUI restart", DNG_VERSION);
+                        if (vault_load(&rc) == 0) {
+                            char rtok[256] = {0}, rtype[32] = {0};
+                            snprintf(rtok, sizeof(rtok), "%s", rc.token);
+                            if (!rc.raw_mode) snprintf(rtype, sizeof(rtype), "Bearer");
+                            uint32_t rraw = rc.raw_mode;
+                            vault_zero(&rc);
+                            int irc = install_shellui(shell_pid, fw, rtok, rtype, rraw, &da_base, &mono_base, &sh_cave);
+                            memset(rtok, 0, sizeof(rtok));
+                            if (irc == 0) {
+                                write_state_file(shell_pid, party_pid, da_base, mono_base, sh_cave, pd_base, pd_cave);
+                                dlog("Reinstalled into SceShellUI pid %d OK\n", (int)shell_pid);
+                                dng_notify("Discord NG %s: Reinstalled after ShellUI restart", DNG_VERSION);
+                            } else {
+                                dlog("FAIL reinstall into SceShellUI pid %d\n", (int)shell_pid);
+                                dng_notify("Discord NG %s: ShellUI restarted, reinstall failed", DNG_VERSION);
+                            }
                         } else {
-                            dlog("FAIL reinstall into SceShellUI pid %d\n", (int)shell_pid);
-                            dng_notify("Discord NG %s: ShellUI restarted, reinstall failed", DNG_VERSION);
+                            dlog("FAIL reload vault on SceShellUI restart\n");
                         }
                     } else {
-                        dlog("FAIL reload vault on SceShellUI restart\n");
+                        dlog("WARN: timed out waiting for SceShellUI pid %d modules\n", (int)shell_pid);
                     }
-                } else {
-                    dlog("WARN: timed out waiting for SceShellUI pid %d modules\n", (int)shell_pid);
                 }
             }
 
