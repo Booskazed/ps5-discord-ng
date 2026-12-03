@@ -700,19 +700,6 @@ static int read_token_config(char *tok_out, size_t tok_cap, char *type_out, size
     return 0;
 }
 
-typedef struct dng_notify_req { char u[45]; char message[3075]; } dng_notify_req_t;
-extern int sceKernelSendNotificationRequest(int, dng_notify_req_t *, size_t, int);
-
-static void dng_notify(const char *fmt, ...) {
-    dng_notify_req_t req;
-    memset(&req, 0, sizeof(req));
-    va_list ap;
-    va_start(ap, fmt);
-    vsnprintf(req.message, sizeof(req.message), fmt, ap);
-    va_end(ap);
-    sceKernelSendNotificationRequest(0, &req, sizeof(req), 0);
-}
-
 /* ---- Single instance ------------------------------------------------------
  * The pid file holds "pid marker_addr m0 m1". A newer copy reads m0/m1 back from
  * the old pid at marker_addr before touching it: pids are reused across reboots,

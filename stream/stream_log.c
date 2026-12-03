@@ -337,3 +337,16 @@ void slog(const char *fmt, ...) {
     }
     pthread_mutex_unlock(&g_log_mtx);
 }
+
+typedef struct dng_notify_req { char u[45]; char message[3075]; } dng_notify_req_t;
+extern int sceKernelSendNotificationRequest(int, dng_notify_req_t *, size_t, int);
+
+void dng_notify(const char *fmt, ...) {
+    dng_notify_req_t req;
+    memset(&req, 0, sizeof(req));
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(req.message, sizeof(req.message), fmt, ap);
+    va_end(ap);
+    sceKernelSendNotificationRequest(0, &req, sizeof(req), 0);
+}
