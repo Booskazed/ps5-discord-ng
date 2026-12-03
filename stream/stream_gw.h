@@ -53,9 +53,6 @@ int stream_gw_request_start(uint32_t width, uint32_t height, uint32_t fps, uint3
 /* Request Go Live stream stop. */
 void stream_gw_request_stop(void);
 
-/* Request an immediate H.264 keyframe. */
-void stream_gw_request_keyframe(void);
-
 /* Snapshot current status for HTTP UI. */
 void stream_gw_get_status(stream_status_t *out);
 

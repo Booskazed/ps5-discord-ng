@@ -33,6 +33,10 @@ int stream_avcap_read_video(stream_avcap_t *cap,
                             uint8_t *out, size_t out_cap,
                             int *is_keyframe, uint64_t *pts_us);
 
+/* Opens audio capture if it is not running yet (it fails while no game is
+ * running). Returns 1 when audio is running. Call from the audio pump only. */
+int stream_avcap_ensure_audio(stream_avcap_t *cap);
+
 /* Blocking read of one 20ms Opus packet (48kHz stereo, 960 samples).
  * Returns packet length in bytes, or <0 on fatal error.
  */

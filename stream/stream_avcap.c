@@ -142,6 +142,8 @@ int stream_avcap_global_init(void) {
     return 0;
 }
 
+static int open_audio(stream_avcap_t *c);
+
 stream_avcap_t *stream_avcap_open(const stream_avcap_cfg_t *cfg) {
     if (!g_av.loaded && stream_avcap_global_init() != 0) return NULL;
 
@@ -296,33 +298,9 @@ stream_avcap_t *stream_avcap_open(const stream_avcap_cfg_t *cfg) {
     c->v_started = 1;
     g_av.RequestKeyFrame(c->vh);
 
-    /* OpenAudio: profile 5 (share ring), format 0 (48kHz stereo float32 PCM) */
-    uint8_t ap[0x38] = {0};
-    put64(ap + 0x00, 0x38);
-    put64(ap + 0x08, 0x18);
-    put32(ap + 0x10, 0);
-    put32(ap + 0x14, 5);
-    put32(ap + 0x18, 0);
-    rc = g_av.OpenAudio(&c->ah, ap, 0);
-    if (rc >= 0) {
-        rc = g_av.Start(c->ah);
-        if (rc >= 0) {
-            c->a_started = 1;
-            int oerr = 0;
-            c->opus = opus_encoder_create(48000, 2, OPUS_APPLICATION_AUDIO, &oerr);
-            if (c->opus && oerr == OPUS_OK) {
-                opus_encoder_ctl(c->opus, OPUS_SET_BITRATE(cfg->audio_bps ? (opus_int32)cfg->audio_bps : 128000));
-                opus_encoder_ctl(c->opus, OPUS_SET_COMPLEXITY(5));
-                opus_encoder_ctl(c->opus, OPUS_SET_SIGNAL(OPUS_SIGNAL_MUSIC));
-            } else {
-                slog("[avcap] opus_encoder_create failed: %d\n", oerr);
-            }
-        } else {
-            slog("[avcap] Start(audio) failed: %#x (continuing video-only)\n", rc);
-        }
-    } else {
-        slog("[avcap] OpenAudio failed: %#x (continuing video-only)\n", rc);
-    }
+    rc = open_audio(c);
+    if (rc < 0)
+        slog("[avcap] audio capture not available yet: %#x (retrying while live)\n", rc);
 
     c->vcap = 0x17e800;
     c->vbuf = aligned_alloc(64, c->vcap);
@@ -338,6 +316,47 @@ stream_avcap_t *stream_avcap_open(const stream_avcap_cfg_t *cfg) {
 fail:
     stream_avcap_close(c);
     return NULL;
+}
+
+/* OpenAudio: profile 5 (share ring), format 0 (48kHz stereo float32 PCM).
+ * On the Home screen OpenAudio returns 0x81950008 (busy) until a game runs. */
+static int open_audio(stream_avcap_t *c) {
+    uint8_t ap[0x38] = {0};
+    put64(ap + 0x00, 0x38);
+    put64(ap + 0x08, 0x18);
+    put32(ap + 0x10, 0);
+    put32(ap + 0x14, 5);
+    put32(ap + 0x18, 0);
+    uint64_t ah = 0;
+    int rc = g_av.OpenAudio(&ah, ap, 0);
+    if (rc < 0) return rc;
+    rc = g_av.Start(ah);
+    if (rc < 0) {
+        g_av.Close(ah);
+        return rc;
+    }
+    c->ah = ah;
+    c->a_started = 1;
+    if (!c->opus) {
+        int oerr = 0;
+        c->opus = opus_encoder_create(48000, 2, OPUS_APPLICATION_AUDIO, &oerr);
+        if (c->opus && oerr == OPUS_OK) {
+            opus_encoder_ctl(c->opus, OPUS_SET_BITRATE(c->cfg.audio_bps ? (opus_int32)c->cfg.audio_bps : 128000));
+            opus_encoder_ctl(c->opus, OPUS_SET_COMPLEXITY(5));
+            opus_encoder_ctl(c->opus, OPUS_SET_SIGNAL(OPUS_SIGNAL_MUSIC));
+        } else {
+            slog("[avcap] opus_encoder_create failed: %d\n", oerr);
+        }
+    }
+    return 0;
+}
+
+int stream_avcap_ensure_audio(stream_avcap_t *c) {
+    if (!c) return 0;
+    if (c->a_started) return 1;
+    if (open_audio(c) < 0) return 0;
+    slog("[avcap] audio capture opened\n");
+    return 1;
 }
 
 void stream_avcap_close(stream_avcap_t *c) {

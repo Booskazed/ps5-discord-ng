@@ -46,7 +46,7 @@ static const char INDEX_HTML[] =
 ".btns{display:flex;gap:10px}"
 "button{flex:1;padding:12px;border:0;border-radius:8px;font-size:15px;font-weight:700;cursor:pointer}"
 ".b-go{background:#5865f2;color:#fff}.b-go:disabled{opacity:.45;cursor:not-allowed}"
-".b-stop{background:#da373c;color:#fff}.b-kf{background:#4e5058;color:#fff;flex:0.6;font-size:13px}"
+".b-stop{background:#da373c;color:#fff}"
 ".err{margin-top:12px;padding:10px;border-radius:8px;background:rgba(237,66,69,.15);color:#ff8a8d;font-size:13px;display:none}"
 "</style></head><body><div class='card'>"
 "<h1>PS5 Discord Go Live <span id='pill' class='pill p-idle'>IDLE</span></h1>"
@@ -70,7 +70,6 @@ static const char INDEX_HTML[] =
 "<div class='btns'>"
 "<button id='btnGo' class='b-go' onclick='startStream()'>Go Live</button>"
 "<button id='btnStop' class='b-stop' onclick='stopStream()'>Stop</button>"
-"<button class='b-kf' onclick='reqKf()'>Keyframe</button>"
 "</div>"
 "<div id='err' class='err'></div>"
 "<div style='margin-top:16px;display:flex;justify-content:space-between;align-items:center;font-size:12px;color:#72767d'>"
@@ -97,7 +96,6 @@ static const char INDEX_HTML[] =
 "const [w,h,f,b]=document.getElementById('preset').value.split('x');"
 "await fetch('/api/start?w='+w+'&h='+h+'&fps='+f+'&bps='+b,{method:'POST'});refresh();}"
 "async function stopStream(){await fetch('/api/stop',{method:'POST'});refresh();}"
-"async function reqKf(){await fetch('/api/keyframe',{method:'POST'});}"
 "setInterval(refresh,1500);refresh();"
 "</script></body></html>";
 
@@ -243,9 +241,6 @@ static void handle_client(int cfd) {
         send_http(cfd, 200, "application/json", resp, strlen(resp));
     } else if (strncmp(path, "/api/stop", 9) == 0) {
         stream_gw_request_stop();
-        send_http(cfd, 200, "application/json", "{\"ok\":true}", 11);
-    } else if (strncmp(path, "/api/keyframe", 13) == 0) {
-        stream_gw_request_keyframe();
         send_http(cfd, 200, "application/json", "{\"ok\":true}", 11);
     } else {
         send_http(cfd, 404, "text/plain", "Not Found", 9);
