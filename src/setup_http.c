@@ -67,6 +67,7 @@ static const char SETUP_HTML[] =
 "<a id='openapp' class='btn' style='display:none' target='_blank'>Open in Discord App</a>"
 "<button class='btn sec' onclick='startQR()'>Refresh QR</button>"
 "<details><summary>Or paste token manually</summary>"
+"<p style='color:#f0b232'>Use the QR code if you can. A token copied from a browser can make Discord email you about suspicious activity. Only paste one if QR sign-in keeps failing.</p>"
 "<input id='tok' type='password' placeholder='Discord user token'>"
 "<button class='btn' onclick='saveManual()'>Save Token</button>"
 "</details><p style='margin-top:14px;font-size:11px;color:#72767d'>ps5-discord-ng " DNG_VERSION_FULL "</p></div><script>"
