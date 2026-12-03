@@ -25,7 +25,7 @@ CXXFLAGS="-Wall -Wextra -O2 -std=c++17 -DDNG_GIT_SHA=\"$GIT_SHA\" -I$HERE -I$STR
 
 OBJS=()
 
-for f in main libressl_dyn vault remote_auth qr_svg setup_http presence hbc_patch hermes_ui; do
+for f in main libressl_dyn vault remote_auth qr_svg setup_http presence hbc_patch hermes_ui syslog_pump kmem_lock; do
     "$CC" $CFLAGS -c "$HERE/$f.c" -o "$BUILD/$f.o"
     OBJS+=("$BUILD/$f.o")
 done
@@ -38,7 +38,16 @@ done
 "$CXX" $CXXFLAGS -c "$STREAM/stream_gw.cpp" -o "$BUILD/stream_gw.o"
 OBJS+=("$BUILD/stream_gw.o")
 
-"$CXX" "${OBJS[@]}" \
+# Route every SDK kernel read/write entry point through kmem_lock.c (see kmem_lock.h).
+KMEM_WRAP=""
+for s in mdbg_copyout kernel_proc_copyin kernel_get_vmem_protection kernel_set_vmem_protection \
+         kernel_mprotect kernel_dynlib_handle kernel_dynlib_resolve kernel_dynlib_mapbase_addr \
+         kernel_get_fw_version kernel_get_ucred_authid kernel_set_ucred_authid \
+         kernel_get_ucred_caps kernel_set_ucred_caps; do
+    KMEM_WRAP="$KMEM_WRAP -Wl,--wrap=$s"
+done
+
+"$CXX" "${OBJS[@]}" $KMEM_WRAP \
     "$PREFIX/lib/libdave.a" \
     "$PREFIX/lib/libmlspp.a" \
     "$PREFIX/lib/libhpke.a" \

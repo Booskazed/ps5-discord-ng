@@ -294,10 +294,40 @@ static int check_no_jump_past(const uint8_t *code, uint32_t size, uint32_t ins_i
     return p == data_start;
 }
 
+/* Hermes builds a callee's frame in the caller's top registers (the outgoing call
+ * area). Call1..Call4 copy their operands there, so hook scratch registers must sit
+ * below it. Variable-argument calls instead expect arguments the compiler already
+ * placed relative to the frame top, so their functions cannot grow the frame. */
+#define HOOK_SCRATCH_REGS 5u
+#define HOOK_CALL_AREA    16u   /* > Hermes frame-header slots + this + 4 args */
+
+static int has_vararg_call(const uint8_t *code, uint32_t size) {
+    uint32_t p = 0, data_start = size;
+    while (p < data_start) {
+        uint8_t op = code[p];
+        if (op >= 190 || OP_SIZE[op] == 0) return 1;
+        if (op == OP_SWITCH_IMM) {
+            uint32_t tbl = align4(p + r32(code + p + 2));
+            if (tbl < data_start) data_start = tbl;
+        }
+        switch (op) {
+        case 77: /* Call */ case 78: /* Construct */ case 80: /* CallDirect */
+        case 84: /* CallLong */ case 85: /* ConstructLong */ case 86: /* CallDirectLongIndex */
+        case 87: /* CallBuiltin */ case 88: /* CallBuiltinLong */
+            return 1;
+        default:
+            break;
+        }
+        p += OP_SIZE[op];
+    }
+    return 0;
+}
+
 struct func_patch {
     uint32_t fid;
     uint8_t *body;
     uint32_t size;
+    uint32_t frame;   /* new frameSize (scratch registers + call area past the original) */
 };
 
 static uint8_t *rebuild_hbc(const uint8_t *src, const struct hbc_hdr *H, const struct hbc_sect *S,
@@ -404,10 +434,13 @@ static uint8_t *rebuild_hbc(const uint8_t *src, const struct hbc_hdr *H, const s
             if (fps[k].fid == fid) { match_fp = k; break; }
         }
         if (match_fp >= 0) {
-            if (f.overflowed || fps[match_fp].size > 0x7fffu) { free(out); return NULL; }
+            if (f.overflowed || fps[match_fp].size > 0x7fffu || fps[match_fp].frame > 0x7fu) {
+                free(out);
+                return NULL;
+            }
             w0 = (w0 & ~0x1ffffffu) | (fp_off[match_fp] & 0x1ffffffu);
             w1 = (w1 & ~0x7fffu)    | (fps[match_fp].size & 0x7fffu);
-            w2 = (w2 & ~0x1ffffffu) | ((f.infoOffset + shift) & 0x1ffffffu);
+            w2 = (fps[match_fp].frame << 25) | ((f.infoOffset + shift) & 0x1ffffffu);
         } else if (f.overflowed) {
             uint32_t nL = f.largeHeaderAt + shift;
             w0 = (w0 & 0xffff0000u) | (nL & 0xffffu);
@@ -625,7 +658,22 @@ int hbc_patch_voice_chat(const uint8_t *src, size_t src_len,
     uint32_t str_init_id = H.stringCount;
     uint32_t str_btn_id  = H.stringCount + 1u;
 
-    uint8_t m_base = (uint8_t)(fn_more.frameSize - 5u);
+    /* Scratch registers are new ones past the original frame, with a fresh call area
+     * above them. Using the old top 5 registers put them inside the outgoing call area:
+     * on 13.20 our Call3 overwrote its own callee ("TypeError: 0 is not a function" at
+     * F40757 ip 838), the More module threw, and the Voice Chat panel rendered blank. */
+    const uint32_t grow = HOOK_SCRATCH_REGS + HOOK_CALL_AREA;
+    if (fn_more.frameSize + grow > 0x7fu || fn_btn.frameSize + grow > 0x7fu) {
+        if (err_buf) snprintf(err_buf, err_cap, "frame too large (more=%u btn=%u)",
+                              fn_more.frameSize, fn_btn.frameSize);
+        return -1;
+    }
+    if (has_vararg_call(src + fn_more.offset, fn_more.size) ||
+        has_vararg_call(src + fn_btn.offset, fn_btn.size)) {
+        if (err_buf) snprintf(err_buf, err_cap, "variable-argument call in hook function");
+        return -1;
+    }
+    uint8_t m_base = (uint8_t)fn_more.frameSize;
     uint8_t rGlob = m_base, rKey = m_base + 1, rFn = m_base + 2, rArr = m_base + 3, rTmp = m_base + 4;
 
     uint8_t hook_more[256 * 8 + 64];
@@ -668,7 +716,7 @@ int hbc_patch_voice_chat(const uint8_t *src, size_t src_len,
     hook_more[hm++] = rKey;
 
     /* Build Hook 2 (VoiceChatButtons useMemo): call __dngVcButtons(buttons, channelType) */
-    uint8_t b_base = (uint8_t)(fn_btn.frameSize - 5u);
+    uint8_t b_base = (uint8_t)fn_btn.frameSize;
     uint8_t b0 = b_base, b1 = b_base + 1, b2 = b_base + 2, b3 = b_base + 3, b4 = b_base + 4;
     uint8_t hook_btn[64];
     size_t hb = 0;
@@ -721,8 +769,8 @@ int hbc_patch_voice_chat(const uint8_t *src, size_t src_len,
 
     const char *adds[2] = { "__dngVcInit", "__dngVcButtons" };
     struct func_patch fps[2] = {
-        { (uint32_t)fid_more,    new_more, new_more_sz },
-        { (uint32_t)fid_buttons, new_btn,  new_btn_sz  },
+        { (uint32_t)fid_more,    new_more, new_more_sz, fn_more.frameSize + grow },
+        { (uint32_t)fid_buttons, new_btn,  new_btn_sz,  fn_btn.frameSize + grow },
     };
 
     uint8_t *rebuilt = rebuild_hbc(src, &H, &S, adds, 2, fps, 2, out_len);

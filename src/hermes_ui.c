@@ -21,10 +21,28 @@
 #define CTX_DYN_DST_SZ  0x0f0u
 #define CTX_DYN_HASH    0x0f8u
 #define CTX_SKIP_COUNT  0x110u
+#define CTX_PATCH_VER   0x114u   /* hermes_ctx.pad0: hbc_patch version that built ac_dst */
+#define HBC_PATCH_VER   2u       /* bump whenever hbc_patch_voice_chat() output changes */
 #define CTX_SKIP_HASHES 0x118u
 
 static uintptr_t g_cave_addr = 0;
 static uintptr_t g_ac_dst    = 0;
+
+/* Zero-fill ac_dst while SceShellUI is attached (PT_IO write). The live writer
+ * (kernel_proc_copyin, page-table walk) can only write pages already backed by
+ * private memory; a never-touched mmap has none, so every write to it failed. */
+static int prefault_ac_dst(pid_t pid, fn_remote_write_t r_write, uintptr_t dst) {
+    const size_t chunk = 0x40000u;
+    uint8_t *zero = calloc(1, chunk);
+    if (!zero) return -1;
+    int rc = 0;
+    for (size_t o = 0; o < AC_DST_CAP && rc == 0; o += chunk)
+        rc = r_write(pid, dst + o, zero, chunk);
+    free(zero);
+    slog("[hermes_ui] %s ac_dst %#lx (%u KiB)\n", rc == 0 ? "prefaulted" : "FAILED to prefault",
+         (unsigned long)dst, AC_DST_CAP / 1024u);
+    return rc;
+}
 
 void hermes_ui_reset(void) {
     g_cave_addr = 0;
@@ -230,6 +248,39 @@ int hermes_ui_install(pid_t shell_pid, uintptr_t gadget,
         if (r_read(shell_pid, g_cave_addr + CTX_AC_DST_PTR, &dst, 8) == 0) {
             g_ac_dst = (uintptr_t)dst;
         }
+        /* A cave left by an older build keeps running its old code. Refresh the code
+         * (never the shared ctx) when it differs; ShellUI is attached and stopped here,
+         * and the hook entry offset is the same in every build. */
+        const size_t code_off = HB_SYM_DNG_BUF_DTOR;
+        const size_t code_len = sizeof(hermes_cave_bin) - code_off;
+        uint8_t *live = malloc(code_len);
+        if (live && r_read(shell_pid, g_cave_addr + code_off, live, code_len) == 0 &&
+            memcmp(live, hermes_cave_bin + code_off, code_len) != 0) {
+            int ok = r_write(shell_pid, g_cave_addr + code_off, hermes_cave_bin + code_off, code_len) == 0;
+            slog("[hermes_ui] %s stale cave code at %#lx\n", ok ? "refreshed" : "FAILED to refresh",
+                 (unsigned long)g_cave_addr);
+        }
+        free(live);
+        /* ac_dst is never rewritten while it holds a built bundle: Hermes runtimes
+         * execute straight from it. A bundle built by an older patcher goes into a
+         * fresh buffer instead (the old one stays mapped for runtimes still using it). */
+        uint64_t built = 0;
+        uint32_t ver = 0;
+        r_read(shell_pid, g_cave_addr + CTX_DYN_BUILT, &built, 8);
+        r_read(shell_pid, g_cave_addr + CTX_PATCH_VER, &ver, 4);
+        if (built == 1 && ver != HBC_PATCH_VER) {
+            uintptr_t nd = r_mmap(shell_pid, gadget, AC_DST_CAP);
+            if (nd && prefault_ac_dst(shell_pid, r_write, nd) == 0) {
+                uint64_t zero = 0, ndst = (uint64_t)nd;
+                r_write(shell_pid, g_cave_addr + CTX_DYN_BUILT, &zero, 8);
+                r_write(shell_pid, g_cave_addr + CTX_AC_DST_PTR, &ndst, 8);
+                slog("[hermes_ui] bundle in %#lx was built by patcher v%u; rebuilding into %#lx\n",
+                     (unsigned long)g_ac_dst, ver, (unsigned long)nd);
+                g_ac_dst = nd;
+            }
+        } else if (g_ac_dst && built != 1) {
+            prefault_ac_dst(shell_pid, r_write, g_ac_dst);   /* older builds never did */
+        }
         slog("[hermes_ui] already installed at vslot=%#lx -> %#lx (cave=%#lx ac_dst=%#lx)\n",
              (unsigned long)vslot, (unsigned long)cur_slot,
              (unsigned long)g_cave_addr, (unsigned long)g_ac_dst);
@@ -242,6 +293,7 @@ int hermes_ui_install(pid_t shell_pid, uintptr_t gadget,
         slog("[hermes_ui] failed to mmap 12 MB HBC dst buffer\n");
         return -1;
     }
+    prefault_ac_dst(shell_pid, r_write, ac_dst);
 
     /* Pack cave + JS prelude into one RWX cave (0x2000 bytes) */
     const size_t cave_sz = 0x2000u;
@@ -369,6 +421,8 @@ void hermes_ui_poll(pid_t shell_pid, fn_remote_read_t r_read, fn_remote_write_t 
                         }
                         if (wr_ok) {
                             uint64_t one = 1, dsz = (uint64_t)patched_len;
+                            uint32_t pv = HBC_PATCH_VER;
+                            r_write(shell_pid, g_cave_addr + CTX_PATCH_VER, &pv, 4);
                             r_write(shell_pid, g_cave_addr + CTX_DYN_HASH, shash, 20);
                             r_write(shell_pid, g_cave_addr + CTX_DYN_DST_SZ, &dsz, 8);
                             r_write(shell_pid, g_cave_addr + CTX_DYN_BUILT, &one, 8);

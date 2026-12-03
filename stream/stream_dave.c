@@ -73,7 +73,7 @@ static void update_encryptor_ratchet_locked(stream_dave_t *d, uint16_t ver) {
 
     DAVEKeyRatchetHandle nr = daveSessionGetKeyRatchet(d->sess, d->self_user_id);
     if (!nr) {
-        slog("[dave] WARNING: daveSessionGetKeyRatchet(%s) returned NULL\n", d->self_user_id);
+        slog("[dave] WARNING: daveSessionGetKeyRatchet(self) returned NULL\n");
         return;
     }
     daveEncryptorSetKeyRatchet(d->enc, nr);
@@ -135,9 +135,8 @@ static void reinit_locked(stream_dave_t *d, uint8_t **out_kp, size_t *out_kp_len
             }
             daveFree(kp);
         }
-        slog("[dave] session init v%u group=%llu user=%s kp=%zu B\n",
-             (unsigned)d->protocol_version, (unsigned long long)d->group_id,
-             d->self_user_id, out_kp_len ? *out_kp_len : 0);
+        slog("[dave] session init v%u kp=%zu B\n",
+             (unsigned)d->protocol_version, out_kp_len ? *out_kp_len : 0);
     } else {
         daveSessionReset(d->sess);
         daveEncryptorSetPassthroughMode(d->enc, true);

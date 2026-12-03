@@ -68,8 +68,12 @@ struct hermes_ctx {
     uint8_t  skip_hashes[SKIP_MAX][20]; /* 0x118: 320 B */
 };
 
+/* static: forces RIP-relative access. As a global (even hidden) the compiler went
+ * through the GOT, and ld.lld (non-PIE link) relaxed `add reg, [g_ctx@GOT]` into an
+ * absolute `add reg, 0` — so hash_eq() read address 0xf8 / 0x118 and SIGSEGV'd
+ * SceShellUI as soon as a cached hash existed. */
 __attribute__((section(".ctx"), used))
-volatile struct hermes_ctx g_ctx;
+static volatile struct hermes_ctx g_ctx;
 
 __attribute__((visibility("default")))
 void dng_buf_dtor(void *self) { (void)self; }

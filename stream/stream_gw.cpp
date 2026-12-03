@@ -101,7 +101,9 @@ static int load_discord_token(std::string &out_token, std::string &out_user) {
                     creds.username[sizeof(creds.username) - 1] = '\0';
                     out_token = creds.token;
                     out_user = creds.username;
-                    slog("[gw] loaded token from vault.bin (user=%s)\n", out_user.c_str());
+                    log_redact_secret(creds.token);
+                    log_redact_secret(creds.username);
+                    slog("[gw] loaded token from vault.bin\n");
                     return 0;
                 }
                 EVP_AEAD_CTX_cleanup(&ctx);
@@ -120,6 +122,7 @@ static int load_discord_token(std::string &out_token, std::string &out_user) {
             if (n > 10) {
                 out_token = buf;
                 fclose(f);
+                log_redact_secret(buf);
                 slog("[gw] loaded token from token.txt\n");
                 return 0;
             }
@@ -928,12 +931,19 @@ static void *main_gw_thread(void *arg) {
                         bctx.sc_stream_key[sizeof(bctx.sc_stream_key) - 1] = '\0';
                         bctx.sc_rtc_server_id[sizeof(bctx.sc_rtc_server_id) - 1] = '\0';
                         bctx.sc_rtc_channel_id[sizeof(bctx.sc_rtc_channel_id) - 1] = '\0';
-                        g_stream_key     = bctx.sc_stream_key;
-                        g_rtc_server_id  = bctx.sc_rtc_server_id;
-                        g_rtc_channel_id = bctx.sc_rtc_channel_id;
-                        g_have_stream_create = 1;
-                        slog("[bridge] STREAM_CREATE key=%s rtc_srv=%s rtc_ch=%s\n",
-                             g_stream_key.c_str(), g_rtc_server_id.c_str(), g_rtc_channel_id.c_str());
+                        if (!bctx.sc_rtc_server_id[0] || !bctx.sc_rtc_channel_id[0]) {
+                            /* Seen right after STREAM_DELETE: no RTC server yet. Accepting it
+                             * would mark a stream as created with nothing to connect to. */
+                            slog("[bridge] ignored STREAM_CREATE without rtc server (key=%s)\n",
+                                 bctx.sc_stream_key);
+                        } else {
+                            g_stream_key     = bctx.sc_stream_key;
+                            g_rtc_server_id  = bctx.sc_rtc_server_id;
+                            g_rtc_channel_id = bctx.sc_rtc_channel_id;
+                            g_have_stream_create = 1;
+                            slog("[bridge] STREAM_CREATE key=%s rtc_srv=%s rtc_ch=%s\n",
+                                 g_stream_key.c_str(), g_rtc_server_id.c_str(), g_rtc_channel_id.c_str());
+                        }
                     }
                     if (bctx.ssu_seq != g_dd_last_ssu_seq) {
                         g_dd_last_ssu_seq = bctx.ssu_seq;
@@ -1120,8 +1130,10 @@ static void *main_gw_thread(void *arg) {
                             pthread_mutex_unlock(&g_mtx);
                             got_ready = 1;
                             last_pres = 0;
-                            slog("[gw] READY user=%s (%s) sid=%.8s in_voice=%d chan=%s\n",
-                                 uname.c_str(), uid.c_str(), sid.c_str(), !found_cid.empty(), found_cid.c_str());
+                            log_redact_secret(uname.c_str());
+                            log_redact_secret(uid.c_str());
+                            log_redact_secret(sid.c_str());
+                            slog("[gw] READY in_voice=%d\n", !found_cid.empty());
                         } else if (evt == "VOICE_STATE_UPDATE") {
                             std::string uid = d.value("user_id", "");
                             std::string vsid = d.value("session_id", "");

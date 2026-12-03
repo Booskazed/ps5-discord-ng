@@ -12,8 +12,13 @@
  *   /data/discord-ng/state.txt   (PIDs, module bases, cave addresses for status.py)
  *   /data/discord-ng/discord-ng.log
  */
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <netdb.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -21,6 +26,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include <sys/mman.h>
 #include <sys/ptrace.h>
@@ -35,9 +41,11 @@
 
 #include "caves_embed.h"
 #include "hermes_ui.h"
+#include "kmem_lock.h"
 #include "libressl_dyn.h"
 #include "presence.h"
 #include "setup_http.h"
+#include "syslog_pump.h"
 #include "vault.h"
 #include "stream_avcap.h"
 #include "stream_gw.h"
@@ -53,11 +61,64 @@ static void *go_live_http_thread(void *arg) {
     return NULL;
 }
 
+static void probe_dns_host(const char *host) {
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    int rc = getaddrinfo(host, NULL, &hints, &res);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    long ms = (t1.tv_sec - t0.tv_sec) * 1000L + (t1.tv_nsec - t0.tv_nsec) / 1000000L;
+    if (rc == 0 && res) {
+        char ip[64] = "?";
+        struct sockaddr_in *sin = (struct sockaddr_in *)res->ai_addr;
+        inet_ntop(AF_INET, &sin->sin_addr, ip, sizeof(ip));
+        slog("[dns] %s -> %s (%ld ms)\n", host, ip, ms);
+        freeaddrinfo(res);
+    } else {
+        slog("[dns] %s -> FAIL rc=%d (%ld ms)\n", host, rc, ms);
+    }
+}
+
+/* Log nanoDNS settings that can break voice lookups (timeout_ms, debug, bind). */
+static void log_nanodns_ini(void) {
+    FILE *f = fopen("/data/nanodns/nanodns.ini", "r");
+    if (!f) {
+        slog("[dns] nanodns.ini=absent\n");
+        return;
+    }
+    slog("[dns] nanodns.ini=present\n");
+    char line[256];
+    while (fgets(line, sizeof(line), f)) {
+        const char *p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        if (!strncmp(p, "timeout_ms", 10) || !strncmp(p, "debug", 5) ||
+            !strncmp(p, "bind", 4)) {
+            line[strcspn(line, "\r\n")] = '\0';
+            slog("[dns]   %s\n", p);
+        }
+    }
+    fclose(f);
+}
+
+static void *dns_diag_thread(void *arg) {
+    (void)arg;
+    log_nanodns_ini();
+    probe_dns_host("gateway.discord.gg");
+    probe_dns_host("discord.com");
+    probe_dns_host("latency.discord.media"); /* voice-server domain (*.discord.media) */
+    probe_dns_host("feature.api.playstation.com");
+    return NULL;
+}
+
 #define DATA_DIR   "/data/discord-ng"
 #define TOKEN_PATH "/data/discord-ng/token.txt"
 #define MODE_PATH  "/data/discord-ng/mode.txt"
 #define REAUTH_PATH "/data/discord-ng/reauth"
 #define PID_PATH    "/data/discord-ng/pid"
+#define STOP_PATH   "/data/discord-ng/stop"
 #define STATE_PATH "/data/discord-ng/state.txt"
 #define LOG_PATH   DNG_LOG_PATH
 
@@ -93,6 +154,7 @@ struct fw_profile {
     uint32_t pd_str_assign;
     uint32_t pd_get_sec;
     uint32_t pd_canary_ptr;
+    uint32_t pd_log_ring;     /* global -> {u32 counter; char slot[0x7fd][0x100]} */
     uint8_t  o_uctx[18];
 
     /* libdiscord.sprx */
@@ -107,6 +169,7 @@ struct fw_profile {
     uint32_t ld_json_as_str;
     uint32_t ld_free_sized;
     uint32_t ld_ws_state_off;
+    uint32_t ld_log_sink;     /* global -> SceDiscordDaemon log ring object */
     uint8_t  o_gw_send[20];
 };
 
@@ -123,7 +186,7 @@ static const struct fw_profile FW_PROFILES[] = {
         .mono_domain_get = 0x462C0u, .mono_string_new = 0x1EF30u, .mono_wbarrier = 0xCFD0u,
         .pd_token_job   = 0x20C770u, .pd_join_start  = 0x20FF40u, .pd_on_csus    = 0x2102B0u,
         .pd_get_userctx = 0x213CB0u, .pd_str_assign  = 0x1F10u,   .pd_get_sec    = 0x208610u,
-        .pd_canary_ptr  = 0xB44B78u,
+        .pd_canary_ptr  = 0xB44B78u, .pd_log_ring = 0xB4D0C8u,
         .o_uctx = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x48,0x83,0xec,0x20,0x4c,0x8b,0x35,0xb6,0x0e,0x93,0x00},
         .ld_max_dave      = 0x11A76Eu,
         .ld_gw_send       = 0x101A40u, .ld_gw_canary_ptr = 0x8C1330u,
@@ -131,6 +194,7 @@ static const struct fw_profile FW_PROFILES[] = {
         .ld_on_sc         = 0x14E850u, .ld_on_ssu        = 0x14EE20u,
         .ld_json_get      = 0x3449C0u, .ld_json_as_str   = 0x342C40u,
         .ld_free_sized    = 0xC780u,   .ld_ws_state_off  = 0xE8u,
+        .ld_log_sink      = 0x8C41A0u,
         .o_gw_send = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x28,0x4c,0x8b,0x3d,0xdc,0xf8,0x7b,0x00},
     },
     {
@@ -145,7 +209,7 @@ static const struct fw_profile FW_PROFILES[] = {
         .mono_domain_get = 0x46040u, .mono_string_new = 0x1EDC0u, .mono_wbarrier = 0xCE60u,
         .pd_token_job   = 0x217140u, .pd_join_start  = 0x21A920u, .pd_on_csus    = 0x21AC90u,
         .pd_get_userctx = 0x21E890u, .pd_str_assign  = 0x2150u,   .pd_get_sec    = 0x212FA0u,
-        .pd_canary_ptr  = 0xB5CE98u,
+        .pd_canary_ptr  = 0xB5CE98u, .pd_log_ring = 0xB64F28u,
         .o_uctx = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x48,0x83,0xec,0x20,0x4c,0x8b,0x35,0xf6,0xe5,0x93,0x00},
         .ld_max_dave      = 0xC3A2Du,
         .ld_gw_send       = 0xAC4B0u,  .ld_gw_canary_ptr = 0x95E278u,
@@ -153,6 +217,7 @@ static const struct fw_profile FW_PROFILES[] = {
         .ld_on_sc         = 0xFD000u,  .ld_on_ssu        = 0xFD5D0u,
         .ld_json_get      = 0x388190u, .ld_json_as_str   = 0x386440u,
         .ld_free_sized    = 0xE440u,   .ld_ws_state_off  = 0xC8u,
+        .ld_log_sink      = 0x9601A0u,
         .o_gw_send = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x48,0x4c,0x8b,0x3d,0xb4,0x1d,0x8b,0x00},
     },
     {
@@ -167,7 +232,7 @@ static const struct fw_profile FW_PROFILES[] = {
         .mono_domain_get = 0x46040u, .mono_string_new = 0x1EDC0u, .mono_wbarrier = 0xCE60u,
         .pd_token_job   = 0x217140u, .pd_join_start  = 0x21A920u, .pd_on_csus    = 0x21AC90u,
         .pd_get_userctx = 0x21E890u, .pd_str_assign  = 0x2150u,   .pd_get_sec    = 0x212FA0u,
-        .pd_canary_ptr  = 0xB5CE98u,
+        .pd_canary_ptr  = 0xB5CE98u, .pd_log_ring = 0xB64F28u,
         .o_uctx = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x48,0x83,0xec,0x20,0x4c,0x8b,0x35,0xf6,0xe5,0x93,0x00},
         .ld_max_dave      = 0xC3A2Du,
         .ld_gw_send       = 0xAC4B0u,  .ld_gw_canary_ptr = 0x95E278u,
@@ -175,6 +240,7 @@ static const struct fw_profile FW_PROFILES[] = {
         .ld_on_sc         = 0xFD000u,  .ld_on_ssu        = 0xFD5D0u,
         .ld_json_get      = 0x388190u, .ld_json_as_str   = 0x386440u,
         .ld_free_sized    = 0xE440u,   .ld_ws_state_off  = 0xC8u,
+        .ld_log_sink      = 0x9601A0u,
         .o_gw_send = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x48,0x4c,0x8b,0x3d,0xb4,0x1d,0x8b,0x00},
     },
     {
@@ -189,7 +255,7 @@ static const struct fw_profile FW_PROFILES[] = {
         .mono_domain_get = 0x46040u, .mono_string_new = 0x1EDC0u, .mono_wbarrier = 0xCE60u,
         .pd_token_job   = 0x217650u, .pd_join_start  = 0x21AE30u, .pd_on_csus    = 0x21B1A0u,
         .pd_get_userctx = 0x21EDA0u, .pd_str_assign  = 0x2230u,   .pd_get_sec    = 0x2134B0u,
-        .pd_canary_ptr  = 0xB5CEA8u,
+        .pd_canary_ptr  = 0xB5CEA8u, .pd_log_ring = 0xB64F28u,
         .o_uctx = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x48,0x83,0xec,0x20,0x4c,0x8b,0x35,0xf6,0xe0,0x93,0x00},
         .ld_max_dave      = 0xC3A2Du,
         .ld_gw_send       = 0xAC4B0u,  .ld_gw_canary_ptr = 0x95E278u,
@@ -197,6 +263,7 @@ static const struct fw_profile FW_PROFILES[] = {
         .ld_on_sc         = 0xFD000u,  .ld_on_ssu        = 0xFD5D0u,
         .ld_json_get      = 0x388190u, .ld_json_as_str   = 0x386440u,
         .ld_free_sized    = 0xE440u,   .ld_ws_state_off  = 0xC8u,
+        .ld_log_sink      = 0x9601A0u,
         .o_gw_send = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x48,0x4c,0x8b,0x3d,0xb4,0x1d,0x8b,0x00},
     },
     {
@@ -211,7 +278,7 @@ static const struct fw_profile FW_PROFILES[] = {
         .mono_domain_get = 0x46040u, .mono_string_new = 0x1EDC0u, .mono_wbarrier = 0xCE60u,
         .pd_token_job   = 0x217650u, .pd_join_start  = 0x21AE30u, .pd_on_csus    = 0x21B1A0u,
         .pd_get_userctx = 0x21EDA0u, .pd_str_assign  = 0x2230u,   .pd_get_sec    = 0x2134B0u,
-        .pd_canary_ptr  = 0xB5CEA8u,
+        .pd_canary_ptr  = 0xB5CEA8u, .pd_log_ring = 0xB64F28u,
         .o_uctx = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x48,0x83,0xec,0x20,0x4c,0x8b,0x35,0xf6,0xe0,0x93,0x00},
         .ld_max_dave      = 0xC3A2Du,
         .ld_gw_send       = 0xAC4B0u,  .ld_gw_canary_ptr = 0x95E278u,
@@ -219,6 +286,7 @@ static const struct fw_profile FW_PROFILES[] = {
         .ld_on_sc         = 0xFD000u,  .ld_on_ssu        = 0xFD5D0u,
         .ld_json_get      = 0x388190u, .ld_json_as_str   = 0x386440u,
         .ld_free_sized    = 0xE440u,   .ld_ws_state_off  = 0xC8u,
+        .ld_log_sink      = 0x9601A0u,
         .o_gw_send = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x48,0x4c,0x8b,0x3d,0xb4,0x1d,0x8b,0x00},
     },
     {
@@ -233,7 +301,7 @@ static const struct fw_profile FW_PROFILES[] = {
         .mono_domain_get = 0x46520u, .mono_string_new = 0x1F000u, .mono_wbarrier = 0xCED0u,
         .pd_token_job   = 0x212BD0u, .pd_join_start  = 0x2163B0u, .pd_on_csus    = 0x216710u,
         .pd_get_userctx = 0x21A0B0u, .pd_str_assign  = 0x2220u,   .pd_get_sec    = 0x20EA30u,
-        .pd_canary_ptr  = 0xB62798u,
+        .pd_canary_ptr  = 0xB62798u, .pd_log_ring = 0xB6CEE8u,
         .o_uctx = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x48,0x83,0xec,0x20,0x4c,0x8b,0x35,0xd6,0x86,0x94,0x00},
         .ld_max_dave      = 0xD6997u,
         .ld_gw_send       = 0xBDFA0u,  .ld_gw_canary_ptr = 0x9BBBA8u,
@@ -241,6 +309,7 @@ static const struct fw_profile FW_PROFILES[] = {
         .ld_on_sc         = 0x1175D0u, .ld_on_ssu        = 0x117BB0u,
         .ld_json_get      = 0x3CFB20u, .ld_json_as_str   = 0x3CDDE0u,
         .ld_free_sized    = 0xB890u,   .ld_ws_state_off  = 0xE8u,
+        .ld_log_sink      = 0x9C01C0u,
         .o_gw_send = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x48,0x4c,0x8b,0x3d,0xf4,0xdb,0x8f,0x00},
     },
     {
@@ -255,7 +324,7 @@ static const struct fw_profile FW_PROFILES[] = {
         .mono_domain_get = 0x46520u, .mono_string_new = 0x1F000u, .mono_wbarrier = 0xCED0u,
         .pd_token_job   = 0x212BD0u, .pd_join_start  = 0x2163B0u, .pd_on_csus    = 0x216710u,
         .pd_get_userctx = 0x21A0B0u, .pd_str_assign  = 0x2220u,   .pd_get_sec    = 0x20EA30u,
-        .pd_canary_ptr  = 0xB62798u,
+        .pd_canary_ptr  = 0xB62798u, .pd_log_ring = 0xB6CEE8u,
         .o_uctx = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x48,0x83,0xec,0x20,0x4c,0x8b,0x35,0xd6,0x86,0x94,0x00},
         .ld_max_dave      = 0xD6997u,
         .ld_gw_send       = 0xBDFA0u,  .ld_gw_canary_ptr = 0x9BBBA8u,
@@ -263,6 +332,7 @@ static const struct fw_profile FW_PROFILES[] = {
         .ld_on_sc         = 0x1175D0u, .ld_on_ssu        = 0x117BB0u,
         .ld_json_get      = 0x3CFB20u, .ld_json_as_str   = 0x3CDDE0u,
         .ld_free_sized    = 0xB890u,   .ld_ws_state_off  = 0xE8u,
+        .ld_log_sink      = 0x9C01C0u,
         .o_gw_send = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x48,0x4c,0x8b,0x3d,0xf4,0xdb,0x8f,0x00},
     },
     {
@@ -277,7 +347,7 @@ static const struct fw_profile FW_PROFILES[] = {
         .mono_domain_get = 0x46520u, .mono_string_new = 0x1F000u, .mono_wbarrier = 0xCED0u,
         .pd_token_job   = 0x212F20u, .pd_join_start  = 0x216720u, .pd_on_csus    = 0x216A80u,
         .pd_get_userctx = 0x21A3A0u, .pd_str_assign  = 0x2220u,   .pd_get_sec    = 0x20EBB0u,
-        .pd_canary_ptr  = 0xB62798u,
+        .pd_canary_ptr  = 0xB62798u, .pd_log_ring = 0xB6CEE8u,
         .o_uctx = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x48,0x83,0xec,0x20,0x4c,0x8b,0x35,0xe6,0x83,0x94,0x00},
         .ld_max_dave      = 0xD6997u,
         .ld_gw_send       = 0xBDFA0u,  .ld_gw_canary_ptr = 0x9BBBA8u,
@@ -285,6 +355,7 @@ static const struct fw_profile FW_PROFILES[] = {
         .ld_on_sc         = 0x1175D0u, .ld_on_ssu        = 0x117BB0u,
         .ld_json_get      = 0x3CFB20u, .ld_json_as_str   = 0x3CDDE0u,
         .ld_free_sized    = 0xB890u,   .ld_ws_state_off  = 0xE8u,
+        .ld_log_sink      = 0x9C01C0u,
         .o_gw_send = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x48,0x4c,0x8b,0x3d,0xf4,0xdb,0x8f,0x00},
     },
     {
@@ -299,7 +370,7 @@ static const struct fw_profile FW_PROFILES[] = {
         .mono_domain_get = 0x46520u, .mono_string_new = 0x1F000u, .mono_wbarrier = 0xCED0u,
         .pd_token_job   = 0x212F20u, .pd_join_start  = 0x216720u, .pd_on_csus    = 0x216A80u,
         .pd_get_userctx = 0x21A3A0u, .pd_str_assign  = 0x2220u,   .pd_get_sec    = 0x20EBB0u,
-        .pd_canary_ptr  = 0xB62798u,
+        .pd_canary_ptr  = 0xB62798u, .pd_log_ring = 0xB6CEE8u,
         .o_uctx = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x48,0x83,0xec,0x20,0x4c,0x8b,0x35,0xe6,0x83,0x94,0x00},
         .ld_max_dave      = 0xD6997u,
         .ld_gw_send       = 0xBDFA0u,  .ld_gw_canary_ptr = 0x9BBBA8u,
@@ -307,6 +378,7 @@ static const struct fw_profile FW_PROFILES[] = {
         .ld_on_sc         = 0x1175D0u, .ld_on_ssu        = 0x117BB0u,
         .ld_json_get      = 0x3CFB20u, .ld_json_as_str   = 0x3CDDE0u,
         .ld_free_sized    = 0xB890u,   .ld_ws_state_off  = 0xE8u,
+        .ld_log_sink      = 0x9C01C0u,
         .o_gw_send = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x48,0x4c,0x8b,0x3d,0xf4,0xdb,0x8f,0x00},
     },
     {
@@ -321,7 +393,7 @@ static const struct fw_profile FW_PROFILES[] = {
         .mono_domain_get = 0x46520u, .mono_string_new = 0x1F000u, .mono_wbarrier = 0xCED0u,
         .pd_token_job   = 0x212F20u, .pd_join_start  = 0x216720u, .pd_on_csus    = 0x216A80u,
         .pd_get_userctx = 0x21A3A0u, .pd_str_assign  = 0x2220u,   .pd_get_sec    = 0x20EBB0u,
-        .pd_canary_ptr  = 0xB62798u,
+        .pd_canary_ptr  = 0xB62798u, .pd_log_ring = 0xB6CEE8u,
         .o_uctx = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x48,0x83,0xec,0x20,0x4c,0x8b,0x35,0xe6,0x83,0x94,0x00},
         .ld_max_dave      = 0xD6997u,
         .ld_gw_send       = 0xBDFA0u,  .ld_gw_canary_ptr = 0x9BBBA8u,
@@ -329,6 +401,7 @@ static const struct fw_profile FW_PROFILES[] = {
         .ld_on_sc         = 0x1175D0u, .ld_on_ssu        = 0x117BB0u,
         .ld_json_get      = 0x3CFB20u, .ld_json_as_str   = 0x3CDDE0u,
         .ld_free_sized    = 0xB890u,   .ld_ws_state_off  = 0xE8u,
+        .ld_log_sink      = 0x9C01C0u,
         .o_gw_send = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x48,0x4c,0x8b,0x3d,0xf4,0xdb,0x8f,0x00},
     },
 };
@@ -357,7 +430,9 @@ static void dlog(const char *fmt, ...) {
     va_start(ap, fmt);
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
-    klog_printf("[discord-ng] %s", buf);
+    char safe[512];
+    log_redact(buf, safe, sizeof(safe));   /* klog is readable by any debugger client */
+    klog_printf("[discord-ng] %s", safe);
     slog("[discord-ng] %s", buf);
 }
 
@@ -396,13 +471,18 @@ static int sys_ptrace(int req, pid_t pid, caddr_t addr, int data) {
     memset(pc, 0xff, sizeof(pc));
     pid_t me = getpid();
     uint8_t caps[16];
+    int ret = -1;
+    /* Whole sequence under the lock: another thread's mdbg_copyout() does the same
+     * save/raise/restore and would otherwise save our raised authid as "original". */
+    kmem_lock();
     uint64_t authid = kernel_get_ucred_authid(me);
-    if (!authid || kernel_get_ucred_caps(me, caps)) return -1;
-    if (kernel_set_ucred_authid(me, 0x4800000000010003L)) return -1;
-    if (kernel_set_ucred_caps(me, pc)) return -1;
-    int ret = (int)__syscall(SYS_ptrace, req, pid, addr, data);
-    kernel_set_ucred_authid(me, authid);
-    kernel_set_ucred_caps(me, caps);
+    if (authid && !kernel_get_ucred_caps(me, caps)) {
+        if (!kernel_set_ucred_authid(me, 0x4800000000010003L) && !kernel_set_ucred_caps(me, pc))
+            ret = (int)__syscall(SYS_ptrace, req, pid, addr, data);
+        kernel_set_ucred_authid(me, authid);
+        kernel_set_ucred_caps(me, caps);
+    }
+    kmem_unlock();
     return ret;
 }
 
@@ -443,9 +523,21 @@ int ps5_bridge_write(pid_t pid, uintptr_t addr, const void *buf, size_t len) {
     return rc;
 }
 
-/* Write to a live (detached) process via mdbg_copyin ONLY (never PT_ATTACH while spinning). */
+/* Write to a live (detached) process without PT_ATTACH (never attach while the cave spins).
+ * Kernel-side write: mdbg_copyin returns EPERM on retail FW 13.20 even with the debugger
+ * authid, so the Hermes cave never saw replies or skip hashes. */
 static int remote_write_live(pid_t pid, uintptr_t a, const void *s, size_t l) {
-    return mdbg_copyin(pid, s, (intptr_t)a, l);
+    /* One call per page: the SDK fallback clamps its last piece to the total length
+     * rather than the remainder, so a multi-page unaligned write could run past the
+     * end. It also needs the target page resident (see hermes_ui prefault). */
+    const uint8_t *src = (const uint8_t *)s;
+    while (l) {
+        size_t n = 0x1000u - (a & 0xfffu);
+        if (n > l) n = l;
+        if (kernel_proc_copyin(pid, src, (intptr_t)a, n) != 0) return -1;
+        a += n; src += n; l -= n;
+    }
+    return 0;
 }
 
 static uintptr_t gadget_of(pid_t pid) {
@@ -595,6 +687,104 @@ static void dng_notify(const char *fmt, ...) {
     vsnprintf(req.message, sizeof(req.message), fmt, ap);
     va_end(ap);
     sceKernelSendNotificationRequest(0, &req, sizeof(req), 0);
+}
+
+/* ---- Single instance ------------------------------------------------------
+ * The pid file holds "pid marker_addr m0 m1". A newer copy reads m0/m1 back from
+ * the old pid at marker_addr before touching it: pids are reused across reboots,
+ * and every elfldr payload (kstuff, ftpsrv, ...) is named "payload.elf", so a bare
+ * pid is not enough to know what we would be killing. */
+static volatile uint64_t g_instance_marker[2];
+static char g_replace_note[200];
+
+static int pid_alive(pid_t pid) { return kill(pid, 0) == 0 || errno == EPERM; }
+
+static int wait_pid_gone(pid_t pid, int ms) {
+    for (int t = 0; t < ms; t += 100) {
+        if (!pid_alive(pid)) return 1;
+        usleep(100000);
+    }
+    return !pid_alive(pid);
+}
+
+/* Stop an older copy: ask it to shut down (STOP_PATH), then SIGKILL as a fallback.
+ * Returns -1 only when a verified older copy is still alive afterwards. */
+static int replace_previous_instance(void) {
+    FILE *pf = fopen(PID_PATH, "rb");
+    if (!pf) return 0;
+    int old_pid = 0;
+    unsigned long addr = 0;
+    unsigned long long m0 = 0, m1 = 0;
+    int n = fscanf(pf, "%d %lx %llx %llx", &old_pid, &addr, &m0, &m1);
+    fclose(pf);
+    if (n < 1 || old_pid <= 1 || old_pid == (int)getpid() || !pid_alive(old_pid)) return 0;
+
+    uint64_t seen[2] = {0, 0};
+    if (n != 4 || !addr || mdbg_copyout(old_pid, (intptr_t)addr, seen, sizeof(seen)) != 0 ||
+        seen[0] != m0 || seen[1] != m1) {
+        snprintf(g_replace_note, sizeof(g_replace_note),
+                 "pid file names pid %d, which is not a running ps5-discord-ng — left alone", old_pid);
+        return 0;
+    }
+
+    FILE *sf = fopen(STOP_PATH, "wb");
+    if (sf) { fprintf(sf, "%d\n", old_pid); fclose(sf); }
+    int gone = wait_pid_gone(old_pid, 8000), killed = 0;
+    if (!gone) {
+        kill((pid_t)old_pid, SIGKILL);
+        killed = 1;
+        gone = wait_pid_gone(old_pid, 5000);
+    }
+    unlink(STOP_PATH);
+    snprintf(g_replace_note, sizeof(g_replace_note), "previous copy pid %d %s", old_pid,
+             !gone ? "is still alive after SIGKILL" : killed ? "killed (did not stop on request)"
+                                                           : "stopped on request");
+    return gone ? 0 : -1;
+}
+
+static void write_pid_file(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    g_instance_marker[0] = ((uint64_t)ts.tv_sec << 32) ^ (uint64_t)ts.tv_nsec ^ 0x44534e47u;
+    g_instance_marker[1] = ((uint64_t)getpid() << 40) ^ (uint64_t)time(NULL) ^ (uintptr_t)&ts;
+    FILE *pf = fopen(PID_PATH, "wb");
+    if (!pf) return;
+    fprintf(pf, "%d %lx %llx %llx\n", (int)getpid(), (unsigned long)(uintptr_t)g_instance_marker,
+            (unsigned long long)g_instance_marker[0], (unsigned long long)g_instance_marker[1]);
+    fclose(pf);
+}
+
+/* Called from the watcher: has a newer copy asked this one to stop? */
+static int stop_requested(void) {
+    FILE *f = fopen(STOP_PATH, "rb");
+    if (!f) return 0;
+    int pid = 0;
+    int mine = fscanf(f, "%d", &pid) == 1 && pid == (int)getpid();
+    fclose(f);
+    return mine;
+}
+
+static volatile int g_gw_stopped = 0;
+static void *gw_stop_thread(void *arg) {
+    (void)arg;
+    stream_gw_stop_all();   /* ends any Go Live session, which closes Avcap2 */
+    g_gw_stopped = 1;
+    return NULL;
+}
+
+/* Release what this process owns, then exit. Hooks and caves stay in the target
+ * processes; the newer copy finds and reuses them. */
+static void shutdown_for_replacement(void) {
+    dlog("stop requested by a newer copy — shutting down\n");
+    g_stream_http_stop = 1;
+    pthread_t t;
+    if (pthread_create(&t, NULL, gw_stop_thread, NULL) == 0) {
+        pthread_detach(t);
+        for (int i = 0; i < 40 && !g_gw_stopped; i++) usleep(100000);
+    }
+    dlog("exiting (gateway %s)\n", g_gw_stopped ? "stopped" : "did not stop within 4 s");
+    stream_log_close();
+    _exit(0);
 }
 
 static void write_state_file(pid_t shell_pid, pid_t party_pid,
@@ -775,6 +965,8 @@ static int install_party(pid_t party_pid, const struct fw_profile *fw,
 }
 
 int main(void) {
+    kmem_lock_enable();
+
     /* Seamless migration from legacy /data/discord_ng/ folder */
     if (access(DATA_DIR, F_OK) != 0 && access("/data/discord_ng", F_OK) == 0) {
         rename("/data/discord_ng", DATA_DIR);
@@ -782,18 +974,15 @@ int main(void) {
     mkdir(DATA_DIR, 0700);
     chmod(DATA_DIR, 0700);
 
-    /* Replace any previous ps5-discord-ng instance cleanly */
-    FILE *pf = fopen(PID_PATH, "rb");
-    if (pf) {
-        int old_pid = 0;
-        if (fscanf(pf, "%d", &old_pid) == 1 && old_pid > 1 && old_pid != (int)getpid()) {
-            kill((pid_t)old_pid, SIGKILL);
-            usleep(150000);
-        }
-        fclose(pf);
+    /* Replace any previous ps5-discord-ng instance (verified by pid-file marker).
+     * Two copies fight over the same hooks, caves and :8099, so never run beside one. */
+    if (replace_previous_instance() != 0) {
+        dng_notify("ps5-discord-ng: the previous copy would not exit. Reboot the console, then send it again.");
+        FILE *lf = fopen(LOG_PATH, "ab");
+        if (lf) { fprintf(lf, "[discord-ng] NOT STARTING: %s\n", g_replace_note); fclose(lf); }
+        return 1;
     }
-    pf = fopen(PID_PATH, "wb");
-    if (pf) { fprintf(pf, "%d\n", (int)getpid()); fclose(pf); }
+    write_pid_file();
 
     /* Remove legacy log filenames from pre-26.12.2a builds */
     unlink(DATA_DIR "/discord_ng.log");
@@ -801,10 +990,11 @@ int main(void) {
 
     stream_log_init(LOG_PATH);
     dlog("ps5-discord-ng %s starting...\n", DNG_VERSION_FULL);
+    if (g_replace_note[0]) dlog("%s\n", g_replace_note);
 
     const struct fw_profile *fw = select_fw_profile();
     if (!fw) {
-        dlog("abort: unsupported firmware %#x (supported: 11.20, 12.00, 12.20, 12.40, 12.70, 13.00, 13.20, 13.40, 13.42, 13.60)\n", kernel_get_fw_version());
+        dlog("abort: unsupported firmware %#x (supported: 11.20, 12.00, 12.20, 12.40, 12.70, 13.xx)\n", kernel_get_fw_version());
         stream_log_close();
         return 1;
     }
@@ -824,7 +1014,7 @@ int main(void) {
 
     /* 1. Try encrypted vault, 2. Migrate legacy plaintext token.txt, 3. Launch one-shot QR setup page */
     if (!force_reauth && vault_load(&creds) == 0) {
-        dlog("loaded encrypted vault (user='%s', raw_mode=%u)\n", creds.username, creds.raw_mode);
+        dlog("loaded encrypted vault (raw_mode=%u)\n", creds.raw_mode);
     } else if (!force_reauth && read_token_config(creds.token, sizeof(creds.token), (char[32]){0}, 32, &creds.raw_mode) == 0) {
         snprintf(creds.username, sizeof(creds.username), "migrated");
         if (vault_save(&creds) == 0) {
@@ -839,12 +1029,15 @@ int main(void) {
             stream_log_close();
             return 1;
         }
-        dlog("setup complete (user='%s', raw_mode=%u)\n", creds.username, creds.raw_mode);
+        dlog("setup complete (raw_mode=%u)\n", creds.raw_mode);
     }
 
     char token[256] = {0}, tok_type[32] = {0};
     uint32_t raw_mode = creds.raw_mode;
     snprintf(token, sizeof(token), "%s", creds.token);
+    log_redact_secret(token);
+    if (strcmp(creds.username, "manual") && strcmp(creds.username, "migrated"))
+        log_redact_secret(creds.username);
     if (!raw_mode) snprintf(tok_type, sizeof(tok_type), "Bearer");
     vault_zero(&creds);
     dlog("using token (%zu chars), type='%s', raw_mode=%u\n", strlen(token), tok_type, raw_mode);
@@ -887,6 +1080,13 @@ int main(void) {
         dlog("WARN: Go Live gateway failed to start\n");
     }
 
+    /* Non-blocking startup DNS diagnostic (helps spot nanoDNS / PSN blocker issues) */
+    {
+        pthread_t dns_thr;
+        if (pthread_create(&dns_thr, NULL, dns_diag_thread, NULL) == 0)
+            pthread_detach(dns_thr);
+    }
+
     /* Write state file for PC status reader */
     write_state_file(shell_pid, party_pid, da_base, mono_base, sh_cave, pd_base, pd_cave);
     dlog("DONE — entering resident DAVE + ShellUI respawn watcher\n");
@@ -915,6 +1115,7 @@ int main(void) {
         /* ~1 Hz crash/respawn detection for SceShellUI and ScePartyDaemon */
         if (++proc_tick >= 40u) {
             proc_tick = 0;
+            if (stop_requested()) shutdown_for_replacement();
             pid_t np = find_pid("SceShellUI");
             if (np > 0 && np != shell_pid) {
                 time_t now = time(NULL);
@@ -1000,6 +1201,14 @@ int main(void) {
                         dlog("Reinstalled into ScePartyDaemon pid %d OK\n", (int)party_pid);
                     }
                 }
+            }
+
+            /* Mirror Sony's own party / Discord daemon logs (read-only diagnostics) */
+            if (pd_base && fw->pd_log_ring)
+                syslog_pump_party(party_pid, pd_base + fw->pd_log_ring);
+            if (last_ld_base && fw->ld_log_sink) {
+                pid_t ddp = find_pid("SceDiscordDaemon");
+                if (ddp > 0) syslog_pump_daemon(ddp, last_ld_base + fw->ld_log_sink);
             }
         }
 
