@@ -158,6 +158,7 @@ src/            payload entry, process hooks, encrypted vault, QR Remote Auth, H
 caves/          position-independent x86_64 code caves (SceShellUI, ScePartyDaemon, SceDiscordDaemon, libhermes)
 stream/         native Go Live engine (Avcap2 H.264/Opus, BoringSSL WS, DAVE E2EE, RTP/RTCP, HTTP API on :8099)
 native_ui/      Hermes HBC v89 delta builder for the Voice Chat panel Go Live button
+icon-worker/    Cloudflare Worker serving Rich Presence game icons (Discord fetches it; the console never contacts Sony)
 scripts/        deployment & status helpers (ctl.py)
 assets/         README banner and on-console screenshots
 ```

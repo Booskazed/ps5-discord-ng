@@ -126,7 +126,9 @@ static void b64_encode_16(const uint8_t in[16], char out[25]) {
     out[j] = '\0';
 }
 
-stream_ws_t *stream_ws_connect(const char *host, uint16_t port, const char *path) {
+/* TCP connect + TLS handshake to host:port. Logs failures with `tag`. */
+static int tls_open(const char *tag, const char *host, uint16_t port,
+                    int *out_fd, SSL_CTX **out_ctx, SSL **out_ssl) {
     struct addrinfo hints, *res = NULL;
     memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_INET;
@@ -136,14 +138,14 @@ stream_ws_t *stream_ws_connect(const char *host, uint16_t port, const char *path
     snprintf(port_str, sizeof(port_str), "%u", (unsigned)port);
     int gai = getaddrinfo(host, port_str, &hints, &res);
     if (gai != 0 || !res) {
-        slog("[ws] getaddrinfo(%s:%u) failed: %d\n", host, (unsigned)port, gai);
-        return NULL;
+        slog("[%s] getaddrinfo(%s:%u) failed: %d\n", tag, host, (unsigned)port, gai);
+        return -1;
     }
 
     int fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
     if (fd < 0) {
         freeaddrinfo(res);
-        return NULL;
+        return -1;
     }
 
     int one = 1;
@@ -154,29 +156,40 @@ stream_ws_t *stream_ws_connect(const char *host, uint16_t port, const char *path
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 
     if (connect(fd, res->ai_addr, res->ai_addrlen) != 0) {
-        slog("[ws] connect(%s:%u) failed: errno=%d\n", host, (unsigned)port, errno);
+        slog("[%s] connect(%s:%u) failed: errno=%d\n", tag, host, (unsigned)port, errno);
         close(fd);
         freeaddrinfo(res);
-        return NULL;
+        return -1;
     }
     freeaddrinfo(res);
 
     SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
-    if (!ctx) { close(fd); return NULL; }
+    if (!ctx) { close(fd); return -1; }
     SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, NULL);
 
     SSL *ssl = SSL_new(ctx);
-    if (!ssl) { SSL_CTX_free(ctx); close(fd); return NULL; }
+    if (!ssl) { SSL_CTX_free(ctx); close(fd); return -1; }
     SSL_set_tlsext_host_name(ssl, host);
     SSL_set_fd(ssl, fd);
 
     if (SSL_connect(ssl) != 1) {
-        slog("[ws] SSL_connect(%s) failed\n", host);
+        slog("[%s] SSL_connect(%s) failed\n", tag, host);
         SSL_free(ssl);
         SSL_CTX_free(ctx);
         close(fd);
-        return NULL;
+        return -1;
     }
+    *out_fd = fd;
+    *out_ctx = ctx;
+    *out_ssl = ssl;
+    return 0;
+}
+
+stream_ws_t *stream_ws_connect(const char *host, uint16_t port, const char *path) {
+    int fd;
+    SSL_CTX *ctx;
+    SSL *ssl;
+    if (tls_open("ws", host, port, &fd, &ctx, &ssl) != 0) return NULL;
 
     uint8_t nonce[16];
     RAND_bytes(nonce, sizeof(nonce));
@@ -406,4 +419,90 @@ int stream_ws_recv(stream_ws_t *ws, int timeout_ms,
             return 1;
         }
     }
+}
+
+/* Decode a chunked transfer-encoded body in place. Returns the decoded length. */
+static size_t dechunk(char *buf, size_t len) {
+    size_t in = 0, out = 0;
+    while (in < len) {
+        unsigned long n = strtoul(buf + in, NULL, 16);
+        const char *eol = memchr(buf + in, '\n', len - in);
+        if (!eol || n == 0) break;
+        in = (size_t)(eol - buf) + 1;
+        if (n > len - in) n = len - in;
+        memmove(buf + out, buf + in, n);
+        out += n;
+        in += n;
+        if (in < len && buf[in] == '\r') in++;
+        if (in < len && buf[in] == '\n') in++;
+    }
+    buf[out] = '\0';
+    return out;
+}
+
+int stream_https_request(const char *host, const char *method, const char *path,
+                         const char *headers, const char *body,
+                         char **out_body, size_t max_body) {
+    *out_body = NULL;
+    int fd;
+    SSL_CTX *ctx;
+    SSL *ssl;
+    if (tls_open("https", host, 443, &fd, &ctx, &ssl) != 0) return -1;
+
+    size_t blen = body ? strlen(body) : 0;
+    char hdr[1536];
+    int hl = snprintf(hdr, sizeof(hdr),
+        "%s %s HTTP/1.1\r\n"
+        "Host: %s\r\n"
+        "Accept: application/json\r\n"
+        "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36\r\n"
+        "%s"
+        "Content-Length: %zu\r\n"
+        "Connection: close\r\n\r\n",
+        method, path, host, headers ? headers : "", blen);
+    int status = -1;
+    char *resp = NULL;
+    if (hl <= 0 || hl >= (int)sizeof(hdr) ||
+        ssl_write_all(ssl, (const uint8_t *)hdr, (size_t)hl) != 0 ||
+        (blen && ssl_write_all(ssl, (const uint8_t *)body, blen) != 0))
+        goto out;
+
+    /* Headers can be several KB (cookies, CSP); keep them inside the same buffer. */
+    size_t cap = max_body + 16384, total = 0;
+    resp = malloc(cap + 1);
+    if (!resp) goto out;
+    while (total < cap) {
+        int n = SSL_read(ssl, resp + total, (int)(cap - total));
+        if (n <= 0) {
+            int err = SSL_get_error(ssl, n);
+            if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) { usleep(1000); continue; }
+            break;
+        }
+        total += (size_t)n;
+    }
+    resp[total] = '\0';
+
+    char *sep = strstr(resp, "\r\n\r\n");
+    if (!sep || sscanf(resp, "HTTP/%*s %d", &status) != 1) { status = -1; goto out; }
+    *sep = '\0';
+    char *b = sep + 4;
+    size_t len = total - (size_t)(b - resp);
+    for (char *p = resp; (p = strstr(p, "\r\n")) != NULL; p += 2) {
+        if (strncasecmp(p + 2, "Transfer-Encoding:", 18) == 0 && strstr(p + 2, "chunked")) {
+            len = dechunk(b, len);
+            break;
+        }
+    }
+    memmove(resp, b, len);
+    resp[len] = '\0';
+    *out_body = resp;
+    resp = NULL;
+
+out:
+    free(resp);
+    SSL_shutdown(ssl);
+    SSL_free(ssl);
+    SSL_CTX_free(ctx);
+    close(fd);
+    return status;
 }

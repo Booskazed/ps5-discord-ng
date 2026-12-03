@@ -17,6 +17,7 @@ extern "C" {
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <map>
 #include <pthread.h>
 #include <string>
 #include <sys/stat.h>
@@ -151,6 +152,83 @@ static stream_ws_t *g_main_ws = NULL;
 static stream_status_t g_st;
 static std::string g_session_id;
 static std::string g_voice_session_id;
+
+/* ---- Rich Presence game icons ----
+ * Discord only shows an image from an outside URL after it is registered
+ * through the external-assets endpoint of an application, and the activity must
+ * carry that application's ID. The URL points at the icon Worker (icon-worker/),
+ * which Discord's media proxy fetches; the console itself only talks to Discord,
+ * never to Sony. Leave either define empty to send name-only presence. */
+#define DNG_PRESENCE_APP_ID "1578099828519469197"
+#define DNG_ICON_BASE       "https://ps5-discord-ng-icons.mcdoogledude.workers.dev"
+
+static std::map<std::string, std::string> g_icon_cache; /* tid -> "mp:external/..." ("" = pending/none) */
+static std::atomic<int> g_pres_dirty{0};
+
+struct icon_job { std::string tid, token; };
+
+/* Retail title IDs only: four letters + five digits (PPSA01474, CUSA11826). */
+static bool is_title_id(const std::string &tid) {
+    if (tid.size() != 9) return false;
+    for (size_t i = 0; i < 9; i++) {
+        char c = tid[i];
+        if (i < 4 ? (c < 'A' || c > 'Z') : (c < '0' || c > '9')) return false;
+    }
+    return true;
+}
+
+static std::string discord_external_asset(const std::string &url, const std::string &token) {
+    std::string path = std::string("/api/v9/applications/") + DNG_PRESENCE_APP_ID + "/external-assets";
+    std::string hdrs = "Authorization: " + token + "\r\nContent-Type: application/json\r\n";
+    std::string req = json({{"urls", json::array({url})}}).dump();
+    char *body = NULL;
+    int st = stream_https_request("discord.com", "POST", path.c_str(), hdrs.c_str(), req.c_str(), &body, 16 * 1024);
+    std::string asset;
+    if (st == 200 && body) {
+        json j = json::parse(body, nullptr, false);
+        if (j.is_array() && !j.empty() && j[0].contains("external_asset_path") &&
+            j[0]["external_asset_path"].is_string())
+            asset = "mp:" + j[0]["external_asset_path"].get<std::string>();
+    } else {
+        slog("[presence] Discord external-assets failed (HTTP %d)\n", st);
+    }
+    free(body);
+    return asset;
+}
+
+static void *icon_thread(void *arg) {
+    icon_job *job = (icon_job *)arg;
+    std::string url = std::string(DNG_ICON_BASE) + "/icon/" + job->tid + ".png";
+    std::string asset = discord_external_asset(url, job->token);
+    if (!asset.empty()) {
+        pthread_mutex_lock(&g_mtx);
+        g_icon_cache[job->tid] = asset;
+        pthread_mutex_unlock(&g_mtx);
+        g_pres_dirty.store(1);
+        slog("[presence] game icon ready for %s\n", job->tid.c_str());
+    }
+    delete job;
+    return NULL;
+}
+
+/* Returns the cached asset for tid, starting a background lookup on first use. */
+static std::string presence_icon(const std::string &tid) {
+    if (!DNG_PRESENCE_APP_ID[0] || !DNG_ICON_BASE[0] || !is_title_id(tid)) return "";
+    pthread_mutex_lock(&g_mtx);
+    auto it = g_icon_cache.find(tid);
+    std::string asset = it != g_icon_cache.end() ? it->second : "";
+    bool start = it == g_icon_cache.end();
+    if (start) g_icon_cache[tid] = "";
+    std::string token = g_token;
+    pthread_mutex_unlock(&g_mtx);
+    if (start) {
+        pthread_t th;
+        icon_job *job = new icon_job{tid, token};
+        if (pthread_create(&th, NULL, icon_thread, job) == 0) pthread_detach(th);
+        else delete job;
+    }
+    return asset;
+}
 
 /* Stream start request & server-update handshake */
 static int g_want_stream = 0;
@@ -810,6 +888,7 @@ static void *main_gw_thread(void *arg) {
         int sent_identify = 0;
         int got_ready = 0;
         std::string cur_game_tid = "\x01";
+        int64_t game_start_ms = 0;
         uint16_t gw_close = 0;
 
         while (!g_quit.load()) {
@@ -823,7 +902,9 @@ static void *main_gw_thread(void *arg) {
                 last_pres = t;
                 char gtid[16] = {0}, gname[128] = {0};
                 presence_detect_game(gtid, sizeof(gtid), gname, sizeof(gname));
-                if (cur_game_tid != gtid) {
+                int icon_ready = g_pres_dirty.exchange(0);
+                if (cur_game_tid != gtid || icon_ready) {
+                    if (cur_game_tid != gtid) game_start_ms = stream_ws_utc_now_ms();
                     cur_game_tid = gtid;
                     pthread_mutex_lock(&g_mtx);
                     snprintf(g_st.game_title_id, sizeof(g_st.game_title_id), "%s", gtid);
@@ -832,12 +913,18 @@ static void *main_gw_thread(void *arg) {
 
                     json acts = json::array();
                     if (gname[0]) {
-                        acts.push_back({
+                        json act = {
                             {"name", std::string(gname)},
                             {"type", 0},
                             {"details", "Playing on PlayStation 5"},
-                            {"timestamps", {{"start", stream_ws_utc_now_ms()}}}
-                        });
+                            {"timestamps", {{"start", game_start_ms}}}
+                        };
+                        std::string icon = presence_icon(gtid);
+                        if (!icon.empty()) {
+                            act["application_id"] = DNG_PRESENCE_APP_ID;
+                            act["assets"] = {{"large_image", icon}, {"large_text", std::string(gname)}};
+                        }
+                        acts.push_back(act);
                     }
                     json pres = {
                         {"op", 3},

@@ -7,3 +7,6 @@ token.txt
 *.h264
 *.pcm
 __pycache__/
+
+# Cloudflare wrangler local state
+.wrangler/

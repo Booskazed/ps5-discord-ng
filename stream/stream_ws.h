@@ -36,6 +36,13 @@ int stream_ws_recv(stream_ws_t *ws, int timeout_ms,
                    uint8_t *out_op, uint8_t **out_buf, size_t *out_len,
                    uint16_t *out_close_code);
 
+/* One-shot HTTPS request (Connection: close). `headers` holds extra
+ * "Name: value\r\n" lines. On success *out_body is a malloc'd, NUL-terminated
+ * body (caller frees) of at most max_body bytes. Returns the HTTP status, or -1. */
+int stream_https_request(const char *host, const char *method, const char *path,
+                         const char *headers, const char *body,
+                         char **out_body, size_t max_body);
+
 /* Current real UTC epoch milliseconds, synced from Discord's HTTP 101 Date header. */
 int64_t stream_ws_utc_now_ms(void);
 
