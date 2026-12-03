@@ -1,5 +1,6 @@
 out/
 src/caves_embed.h
+dumper/
 token.txt
 *.token
 *.log
