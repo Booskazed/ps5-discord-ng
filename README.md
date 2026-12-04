@@ -36,18 +36,37 @@ Standalone PS5 payload that unlocks native Discord Game Base voice chat and adds
 
 There is nothing else to install: `ps5-discord-ng.elf` patches `SceShellUI` and `ScePartyDaemon` in memory and stays resident to watch `SceDiscordDaemon`, serve the local Go Live control API (`:8099`), and stream when you go live. A reboot removes all hooks cleanly.
 
-1. Download the latest `ps5-discord-ng.elf` from [GitHub Releases](https://github.com/geodox/ps5-discord-ng/releases) and send or autoload it with your payload loader (`elfldr` on port `9021` recommended).
-2. On first run (no saved credentials), the PS5 shows a system notification:
+### Install with Payload Manager (recommended)
+
+[PS5 Payload Manager](https://github.com/itsPLK/ps5-payload-manager) installs `ps5-discord-ng` from our catalog and shows when a new release is out, so updating is one click.
+
+1. Open Payload Manager, then **Settings** (gear icon) > **Manage Sources**.
+2. Choose **Add Source**, paste this URL, then press **Add**:
+
+   ```text
+   https://raw.githubusercontent.com/geodox/geodox-payloads/main/repo.json
+   ```
+
+3. Find **ps5-discord-ng** in the **geodox** source, then install and run it.
+4. When an update is available, install it from Payload Manager and run it. The new copy stops the running one itself.
+
+### Install manually
+
+Download the latest `ps5-discord-ng.elf` from [GitHub Releases](https://github.com/geodox/ps5-discord-ng/releases) and send or autoload it with your payload loader (`elfldr` on port `9021` recommended). Repeat this for each update.
+
+### First-time sign-in
+
+1. On first run (no saved credentials), the PS5 shows a system notification:
 
    ```text
    Discord NG: Open http://<ps5-ip>:8099 to sign in
    ```
 
-3. Open that URL on your phone or browser:
+2. Open that URL on your phone or browser:
    - Scan the **Discord QR code** (rendered locally as SVG on the PS5) or tap **Open in Discord App** on your phone and confirm login — powered by Discord Remote Auth v2 (`wss://remote-auth-gateway.discord.gg/?v=2`) with RSA-2048 OAEP-SHA256 running directly on the PS5 via `libSceLibreSsl3.sprx`.
    - **Use the QR code.** Pasting a token copied from a browser can get your Discord account disabled for "suspicious activity": Discord sees the same session used from two places at once. The collapsible **Manual token** fallback is only for when QR sign-in keeps failing, and it asks you to confirm that risk before it saves.
-4. Your token is encrypted at rest in `/data/discord-ng/vault.bin` (`0600`) using **AES-256-GCM** with a console-bound key derived from the PS5's `OpenPsId` + random salt.
-5. **Sign out and back in once** on your PS5 (while `ps5-discord-ng.elf` stays running) so the native **Go Live** button appears in the Discord Voice Chat panel, then open **Game Base → Discord** and join any voice channel!
+3. Your token is encrypted at rest in `/data/discord-ng/vault.bin` (`0600`) using **AES-256-GCM** with a console-bound key derived from the PS5's `OpenPsId` + random salt.
+4. **Sign out and back in once** on your PS5 (while `ps5-discord-ng.elf` stays running) so the native **Go Live** button appears in the Discord Voice Chat panel, then open **Game Base → Discord** and join any voice channel!
 
 > [!TIP]
 > To re-authenticate later, create an empty `/data/discord-ng/reauth` file (or delete `/data/discord-ng/vault.bin`) and re-run `ps5-discord-ng.elf`.
@@ -82,9 +101,10 @@ On any unsupported firmware, `ps5-discord-ng.elf` aborts cleanly without patchin
 3. **Check `discord-ng.log`** for `[hermes_ui] DYNAMICALLY PATCHED NPXS40036`.
 4. **Web fallback:** You can always start/stop Go Live and change stream quality from any phone or PC browser at `http://<ps5-ip>:8099/`.
 
-### QR sign-in fails: `Error: Discord requested CAPTCHA (HTTP/1.1 400 Bad Request) - use manual token below.`
-- Discord occasionally triggers a CAPTCHA challenge on Remote Auth QR logins (especially on VPNs, new IPs, or repeated login attempts).
-- Try the QR code again first, ideally off VPN and after a few minutes.
+### QR sign-in asks for a CAPTCHA
+- Discord occasionally asks for a CAPTCHA on Remote Auth QR logins (especially on VPNs, new IPs, or repeated login attempts). Since 26.12.4a-beta the setup page shows the CAPTCHA right there: solve it and sign-in continues.
+- If the CAPTCHA doesn't load, check that the device showing the setup page can reach `hcaptcha.com`, then click **Refresh QR**.
+- Older releases stop with `Error: Discord requested CAPTCHA (HTTP/1.1 400 Bad Request)`. Update, or try the QR code again later, ideally off VPN.
 - **Warning:** a manual token can get your Discord account disabled. At least one tester's account was disabled for "suspicious activity" after pasting a browser token. Use it only as a last resort, and at your own risk.
 - Expand **Or paste token manually** right below the QR code on `http://<ps5-ip>:8099/`:
   1. Open [discord.com/app](https://discord.com/app) in a desktop browser and sign in.
