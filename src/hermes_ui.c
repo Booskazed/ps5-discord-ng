@@ -396,7 +396,7 @@ void hermes_ui_poll(pid_t shell_pid, fn_remote_read_t r_read, fn_remote_write_t 
         char hstr[17];
         fmt_hash_short(shash, hstr);
 
-        if (flen >= 148 && flen <= src_sz && flen <= 24u * 1024u * 1024u) {
+        if (flen >= 148 && flen <= src_sz && flen <= 64u * 1024u * 1024u) {
             uint8_t *src = (uint8_t *)malloc(flen);
             if (src) {
                 int rd_ok = 1;
@@ -432,6 +432,10 @@ void hermes_ui_poll(pid_t shell_pid, fn_remote_read_t r_read, fn_remote_write_t 
                         } else {
                             slog("[hermes_ui] FAIL write patched HBC to ac_dst (hash=%s)\n", hstr);
                         }
+                    } else if (rc == 1) {
+                        add_skip_hash(shell_pid, r_read, r_write, shash);
+                        slog("[hermes_ui] WARN: patched NPXS40036 is %zu bytes, over the %u KiB buffer (hash=%s, src=%u)\n",
+                             patched_len, AC_DST_CAP / 1024u, hstr, flen);
                     } else if (rc == 0) {
                         add_skip_hash(shell_pid, r_read, r_write, shash);
                         slog("[hermes_ui] skipped non-AC HBC (hash=%s, len=%u)\n", hstr, flen);
@@ -449,6 +453,7 @@ void hermes_ui_poll(pid_t shell_pid, fn_remote_read_t r_read, fn_remote_write_t 
             }
         } else {
             add_skip_hash(shell_pid, r_read, r_write, shash);
+            slog("[hermes_ui] skipped HBC with unusable length (hash=%s, len=%u, buf=%zu)\n", hstr, flen, src_sz);
         }
     }
 

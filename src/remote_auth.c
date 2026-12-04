@@ -13,6 +13,8 @@
 #include "discord_ident.h"
 #include "libressl_dyn.h"
 #include "remote_auth.h"
+#include "stream_log.h"
+#include "stream_ws.h"
 
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t g_thr;
@@ -22,6 +24,13 @@ static volatile int g_active_fd = -1;
 
 static struct ra_snapshot g_snap;
 static char g_token[256];
+
+/* CAPTCHA hand-off between the sign-in worker and the setup page (under g_mu). */
+#define CAPTCHA_WAIT_S   180
+#define CAPTCHA_MAX_KEY  16384
+static char g_cap_sitekey[64];
+static char g_cap_rqdata[8192];
+static char *g_cap_answer;   /* solved token from the browser, malloc'd */
 
 /* ---- Base64 / Base64url helpers ---- */
 static const char B64_STD[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -249,88 +258,155 @@ static int rsa_oaep_decrypt(void *pkey, const uint8_t *in, size_t inlen, uint8_t
     return ok ? 0 : -1;
 }
 
-/* Exchange ticket for encrypted_token via HTTPS POST */
-static int exchange_ticket(const char *ticket, char *enc_tok_out, size_t cap,
-                           char *err_out, size_t err_cap) {
-    struct tls_conn c;
-    if (tls_connect(&c, "discord.com", "443") != 0) {
-        snprintf(err_out, err_cap, "Ticket exchange failed (TLS connect)");
-        return -1;
-    }
+/* What Discord sends back when it wants a CAPTCHA before handing over the token. */
+struct captcha_req {
+    char sitekey[64];
+    char session_id[256];
+    char rqtoken[2048];
+    char rqdata[8192];
+};
 
+/* Exchange the ticket for encrypted_token via HTTPS POST. `extra_hdrs` carries
+ * the X-Captcha-* headers when retrying with a solved CAPTCHA ("" otherwise).
+ * Returns 0 with enc_tok_out set, 1 when Discord wants an hCaptcha (capt filled),
+ * or -1 with err_out set. */
+static int exchange_ticket(const char *ticket, const char *extra_hdrs,
+                           char *enc_tok_out, size_t cap, struct captcha_req *capt,
+                           char *err_out, size_t err_cap) {
     char body[1280];
     int blen = snprintf(body, sizeof(body), "{\"ticket\":\"%s\"}", ticket);
     if (blen <= 0 || blen >= (int)sizeof(body)) {
-        tls_close(&c);
         snprintf(err_out, err_cap, "Ticket exchange failed (ticket too long)");
         return -1;
     }
 
-    char req[4096];
-    int rlen = snprintf(req, sizeof(req),
-        "POST /api/v9/users/@me/remote-auth/login HTTP/1.1\r\n"
-        "Host: discord.com\r\n"
-        "Origin: https://discord.com\r\n"
-        "Referer: https://discord.com/login\r\n"
-        "User-Agent: %s\r\n"
-        "%s"
-        "Content-Type: application/json\r\n"
-        "Content-Length: %d\r\n"
-        "Connection: close\r\n\r\n%s",
-        dng_ident_user_agent(), dng_ident_rest_headers(), blen, body);
-
-    if (rlen <= 0 || rlen >= (int)sizeof(req) ||
-        tls_write_all(&c, (const uint8_t *)req, (size_t)rlen) != 0) {
-        tls_close(&c);
-        snprintf(err_out, err_cap, "Ticket exchange failed (HTTPS write)");
-        return -1;
-    }
-
-    const size_t resp_cap = 16384;
-    char *resp = malloc(resp_cap);
-    if (!resp) {
-        tls_close(&c);
+    size_t hcap = 2048 + strlen(dng_ident_rest_headers()) + strlen(extra_hdrs);
+    char *hdrs = malloc(hcap);
+    if (!hdrs) {
         snprintf(err_out, err_cap, "Ticket exchange failed (OOM)");
         return -1;
     }
+    snprintf(hdrs, hcap,
+        "Origin: https://discord.com\r\n"
+        "Referer: https://discord.com/login\r\n"
+        "%s%s"
+        "Content-Type: application/json\r\n",
+        dng_ident_rest_headers(), extra_hdrs);
 
-    size_t total = 0;
-    while (total + 1 < resp_cap) {
-        int n = g_ssl.SSL_read(c.ssl, resp + total, (int)(resp_cap - 1 - total));
-        if (n <= 0) break;
-        total += (size_t)n;
-    }
-    resp[total] = '\0';
-    tls_close(&c);
-
-    const char *jb = strstr(resp, "\r\n\r\n");
-    if (!jb) {
-        snprintf(err_out, err_cap, "Ticket exchange failed (empty/bad HTTP, %zu B)", total);
+    char *resp = NULL;
+    int status = stream_https_request("discord.com", "POST", "/api/v9/users/@me/remote-auth/login",
+                                      hdrs, body, &resp, 32768);
+    slog("[auth] ticket exchange -> HTTP %d (%zu B of headers%s)\n", status, strlen(hdrs),
+         extra_hdrs[0] ? ", with CAPTCHA" : "");
+    free(hdrs);
+    if (status < 0 || !resp) {
+        snprintf(err_out, err_cap, "Ticket exchange failed (no response from Discord)");
         free(resp);
         return -1;
     }
 
-    int rc = json_get_str(jb + 4, "encrypted_token", enc_tok_out, cap);
-    if (rc != 0) {
-        /* Extract HTTP status line + body snippet for diagnosis */
-        char status_line[48] = {0};
-        const char *eol = strstr(resp, "\r\n");
-        size_t slen = eol ? (size_t)(eol - resp) : strlen(resp);
-        if (slen >= sizeof(status_line)) slen = sizeof(status_line) - 1;
-        memcpy(status_line, resp, slen);
-
-        const char *b = jb + 4;
-        while (*b == ' ' || *b == '\r' || *b == '\n') b++;
-        if (strstr(b, "captcha")) {
-            snprintf(err_out, err_cap, "Discord requested CAPTCHA (%s) - use manual token below", status_line);
+    int rc = -1;
+    if (json_get_str(resp, "encrypted_token", enc_tok_out, cap) == 0) {
+        rc = 0;
+    } else if (strstr(resp, "\"captcha_key\"")) {
+        char service[32] = "";
+        json_get_str(resp, "captcha_service", service, sizeof(service));
+        memset(capt, 0, sizeof(*capt));
+        if (strcmp(service, "hcaptcha") == 0 &&
+            json_get_str(resp, "captcha_sitekey", capt->sitekey, sizeof(capt->sitekey)) == 0) {
+            json_get_str(resp, "captcha_session_id", capt->session_id, sizeof(capt->session_id));
+            json_get_str(resp, "captcha_rqtoken", capt->rqtoken, sizeof(capt->rqtoken));
+            json_get_str(resp, "captcha_rqdata", capt->rqdata, sizeof(capt->rqdata));
+            rc = 1;
         } else {
-            snprintf(err_out, err_cap, "Ticket exchange failed (%s): %.56s", status_line, b);
+            snprintf(err_out, err_cap, "Discord requested a CAPTCHA this page can't show (%s) - use manual token below",
+                     service[0] ? service : "unknown");
         }
-        for (char *p = err_out; *p; p++) {
-            if (*p == '"' || *p == '\\' || *p == '\r' || *p == '\n') *p = ' ';
-        }
+    } else {
+        const char *b = resp;
+        while (*b == ' ' || *b == '\r' || *b == '\n') b++;
+        snprintf(err_out, err_cap, "Ticket exchange failed (HTTP %d): %.56s", status, b);
+    }
+    for (char *p = err_out; rc < 0 && *p; p++) {
+        if (*p == '"' || *p == '\\' || *p == '\r' || *p == '\n') *p = ' ';
     }
     free(resp);
+    return rc;
+}
+
+/* Publish a CAPTCHA to the setup page and wait for the browser to solve it.
+ * Returns the malloc'd solved token, or NULL on timeout or stop. */
+static char *wait_captcha_answer(const struct captcha_req *capt) {
+    pthread_mutex_lock(&g_mu);
+    snprintf(g_cap_sitekey, sizeof(g_cap_sitekey), "%s", capt->sitekey);
+    snprintf(g_cap_rqdata, sizeof(g_cap_rqdata), "%s", capt->rqdata);
+    free(g_cap_answer);
+    g_cap_answer = NULL;
+    g_snap.state = RA_CAPTCHA;
+    pthread_mutex_unlock(&g_mu);
+    slog("[auth] Discord requested an hCaptcha (rqdata %zu B) - waiting for the setup page\n",
+         strlen(capt->rqdata));
+
+    char *ans = NULL;
+    for (int i = 0; i < CAPTCHA_WAIT_S * 10 && !g_stop && !ans; i++) {
+        pthread_mutex_lock(&g_mu);
+        ans = g_cap_answer;
+        g_cap_answer = NULL;
+        pthread_mutex_unlock(&g_mu);
+        if (!ans) usleep(100000);
+    }
+    pthread_mutex_lock(&g_mu);
+    g_cap_sitekey[0] = '\0';
+    g_cap_rqdata[0] = '\0';
+    if (ans && g_snap.state == RA_CAPTCHA) g_snap.state = RA_SCANNED; /* checking it with Discord */
+    pthread_mutex_unlock(&g_mu);
+    return ans;
+}
+
+/* Turn pending_login's ticket into encrypted_token, solving up to three CAPTCHAs
+ * through the setup page on the way. Returns 0 or -1 with err_out set. */
+static int login_with_ticket(const char *ticket, char *enc_tok_out, size_t cap,
+                             char *err_out, size_t err_cap) {
+    struct captcha_req *capt = malloc(sizeof(*capt));
+    char *cap_hdrs = strdup("");
+    int rc = -1;
+    if (!capt || !cap_hdrs) {
+        snprintf(err_out, err_cap, "Ticket exchange failed (OOM)");
+        goto out;
+    }
+    for (int captchas = 0;; captchas++) {
+        rc = exchange_ticket(ticket, cap_hdrs, enc_tok_out, cap, capt, err_out, err_cap);
+        if (rc != 1) break;
+        rc = -1;
+        if (captchas == 3) {
+            snprintf(err_out, err_cap, "Discord did not accept the CAPTCHA - click Refresh QR to try again");
+            break;
+        }
+        char *ans = wait_captcha_answer(capt);
+        if (!ans) {
+            snprintf(err_out, err_cap, "CAPTCHA was not solved in time - click Refresh QR");
+            break;
+        }
+        size_t hc = strlen(ans) + strlen(capt->rqtoken) + strlen(capt->session_id) + 96;
+        free(cap_hdrs);
+        cap_hdrs = malloc(hc);
+        if (!cap_hdrs) {
+            free(ans);
+            snprintf(err_out, err_cap, "Ticket exchange failed (OOM)");
+            break;
+        }
+        int o = snprintf(cap_hdrs, hc, "X-Captcha-Key: %s\r\n", ans);
+        if (capt->rqtoken[0])
+            o += snprintf(cap_hdrs + o, hc - (size_t)o, "X-Captcha-Rqtoken: %s\r\n", capt->rqtoken);
+        if (capt->session_id[0])
+            snprintf(cap_hdrs + o, hc - (size_t)o, "X-Captcha-Session-Id: %s\r\n", capt->session_id);
+        free(ans);
+        slog("[auth] retrying sign-in with the solved CAPTCHA\n");
+    }
+out:
+    if (rc == 0 && cap_hdrs && cap_hdrs[0]) slog("[auth] CAPTCHA accepted\n");
+    free(cap_hdrs);
+    free(capt);
     return rc;
 }
 
@@ -517,7 +593,7 @@ static void *ra_worker(void *arg) {
                 set_err("Ticket missing in pending_login");
                 break;
             }
-            if (exchange_ticket(ticket, enc_tok, sizeof(enc_tok), err_msg, sizeof(err_msg)) != 0) {
+            if (login_with_ticket(ticket, enc_tok, sizeof(enc_tok), err_msg, sizeof(err_msg)) != 0) {
                 set_err(err_msg);
                 break;
             }
@@ -558,6 +634,8 @@ int remote_auth_start(void) {
     pthread_mutex_lock(&g_mu);
     memset(&g_snap, 0, sizeof(g_snap));
     memset(g_token, 0, sizeof(g_token));
+    free(g_cap_answer);
+    g_cap_answer = NULL;
     g_snap.state = RA_CONNECTING;
     g_stop = 0;
     g_running = 1;
@@ -605,4 +683,33 @@ int remote_auth_take_result(char *token_out, size_t tok_cap, char *user_out, siz
     memset(g_token, 0, sizeof(g_token));
     pthread_mutex_unlock(&g_mu);
     return 0;
+}
+
+int remote_auth_get_captcha(char *sitekey, size_t sk_cap, char *rqdata, size_t rq_cap) {
+    pthread_mutex_lock(&g_mu);
+    int pending = (g_snap.state == RA_CAPTCHA && g_cap_sitekey[0]);
+    if (pending) {
+        snprintf(sitekey, sk_cap, "%s", g_cap_sitekey);
+        snprintf(rqdata, rq_cap, "%s", g_cap_rqdata);
+    }
+    pthread_mutex_unlock(&g_mu);
+    return pending ? 0 : -1;
+}
+
+int remote_auth_submit_captcha(const char *key) {
+    /* The token goes into an HTTP header: allow only hCaptcha's token alphabet. */
+    size_t len = strspn(key, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-.+/=");
+    if (len < 20 || len > CAPTCHA_MAX_KEY || key[len] != '\0') return -1;
+    char *copy = strdup(key);
+    if (!copy) return -1;
+    pthread_mutex_lock(&g_mu);
+    int pending = (g_snap.state == RA_CAPTCHA && g_cap_sitekey[0]);
+    if (pending) {
+        free(g_cap_answer);
+        g_cap_answer = copy;
+        copy = NULL;
+    }
+    pthread_mutex_unlock(&g_mu);
+    free(copy);
+    return pending ? 0 : -1;
 }

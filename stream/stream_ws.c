@@ -451,18 +451,21 @@ int stream_https_request(const char *host, const char *method, const char *path,
     if (tls_open("https", host, 443, &fd, &ctx, &ssl) != 0) return -1;
 
     size_t blen = body ? strlen(body) : 0;
-    char hdr[4096];
-    int hl = snprintf(hdr, sizeof(hdr),
+    /* Sized to fit: a solved CAPTCHA token alone can be several KB. */
+    size_t hcap = 512 + strlen(method) + strlen(path) + strlen(host) +
+                  strlen(dng_ident_user_agent()) + (headers ? strlen(headers) : 0);
+    char *hdr = malloc(hcap);
+    int hl = hdr ? snprintf(hdr, hcap,
         "%s %s HTTP/1.1\r\n"
         "Host: %s\r\n"
         "User-Agent: %s\r\n"
         "%s"
         "Content-Length: %zu\r\n"
         "Connection: close\r\n\r\n",
-        method, path, host, dng_ident_user_agent(), headers ? headers : "", blen);
+        method, path, host, dng_ident_user_agent(), headers ? headers : "", blen) : -1;
     int status = -1;
     char *resp = NULL;
-    if (hl <= 0 || hl >= (int)sizeof(hdr) ||
+    if (hl <= 0 || hl >= (int)hcap ||
         ssl_write_all(ssl, (const uint8_t *)hdr, (size_t)hl) != 0 ||
         (blen && ssl_write_all(ssl, (const uint8_t *)body, blen) != 0))
         goto out;
@@ -499,6 +502,8 @@ int stream_https_request(const char *host, const char *method, const char *path,
     resp = NULL;
 
 out:
+    if (hdr) memset(hdr, 0, hcap); /* held the Authorization or CAPTCHA token */
+    free(hdr);
     free(resp);
     SSL_shutdown(ssl);
     SSL_free(ssl);

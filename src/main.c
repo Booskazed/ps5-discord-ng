@@ -52,6 +52,7 @@
 #include "stream_gw.h"
 #include "stream_http.h"
 #include "stream_log.h"
+#include "stream_ws.h"
 #include "version.h"
 
 static volatile int g_stream_http_stop = 0;
@@ -172,6 +173,12 @@ struct fw_profile {
     uint32_t ld_ws_state_off;
     uint32_t ld_log_sink;     /* global -> SceDiscordDaemon log ring object */
     uint8_t  o_gw_send[20];
+
+    /* SceDiscordDaemon (NPXS40210/eboot.bin), "Switching..." fix. 0 = not mapped
+     * for this FW, so the fix is skipped. */
+    uint32_t dd_set_active_slot;  /* DiscordDaemonCore vtable +0x40 (SetActive) */
+    uint32_t dd_set_active;       /* DiscordDaemonCore::SetActive */
+    uint32_t dd_on_user_changed;  /* DiscordDaemonCore::OnUserChanged */
 };
 
 static const struct fw_profile FW_PROFILES[] = {
@@ -290,6 +297,31 @@ static const struct fw_profile FW_PROFILES[] = {
         .ld_free_sized    = 0xE440u,   .ld_ws_state_off  = 0xC8u,
         .ld_log_sink      = 0x9601A0u,
         .o_gw_send = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x48,0x4c,0x8b,0x3d,0xb4,0x1d,0x8b,0x00},
+        .dd_set_active_slot = 0x58DA0u, .dd_set_active = 0x11BE0u, .dd_on_user_changed = 0x15070u,
+    },
+    {
+        .name = "12.60", .fw_hi = 0x1260, .csus_is_dword = 0,
+        .da_check_avail = 0x7410u,  .da_get_token   = 0xAB40u,
+        .da_on_np_state = 0xF7B0u,  .da_get_link_st = 0xFD50u,
+        .da_get_csus_st = 0x101E0u, .da_get_avail   = 0x12940u,
+        .da_avail_flag  = 0x118C13u,.da_is_signin   = 0x15A80u,
+        .da_send_text   = 0x55F00u,
+        .o_geta = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x80,0x3d,0xc5,0x62,0x10,0x00,0x00,0x49,0x89,0xf6,0x48,0x89,0xfb},
+        .o_csus = {0x55,0x48,0x89,0xe5,0x48,0x83,0xec,0x40,0x80,0x3d,0x10,0x8a,0x10,0x00,0x00},
+        .mono_domain_get = 0x46040u, .mono_string_new = 0x1EDC0u, .mono_wbarrier = 0xCE60u,
+        .pd_token_job   = 0x217650u, .pd_join_start  = 0x21AE30u, .pd_on_csus    = 0x21B1A0u,
+        .pd_get_userctx = 0x21EDA0u, .pd_str_assign  = 0x2230u,   .pd_get_sec    = 0x2134B0u,
+        .pd_canary_ptr  = 0xB5CEA8u, .pd_log_ring = 0xB64F28u,
+        .o_uctx = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x48,0x83,0xec,0x20,0x4c,0x8b,0x35,0xf6,0xe0,0x93,0x00},
+        .ld_max_dave      = 0xC3A2Du,
+        .ld_gw_send       = 0xAC4B0u,  .ld_gw_canary_ptr = 0x95E278u,
+        .ld_ws_poll       = 0x3AD670u, .ld_ws_send_text  = 0x3AD0A0u,
+        .ld_on_sc         = 0xFD000u,  .ld_on_ssu        = 0xFD5D0u,
+        .ld_json_get      = 0x388190u, .ld_json_as_str   = 0x386440u,
+        .ld_free_sized    = 0xE440u,   .ld_ws_state_off  = 0xC8u,
+        .ld_log_sink      = 0x9601A0u,
+        .o_gw_send = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x48,0x4c,0x8b,0x3d,0xb4,0x1d,0x8b,0x00},
+        .dd_set_active_slot = 0x58DA0u, .dd_set_active = 0x11BE0u, .dd_on_user_changed = 0x15070u,
     },
     {
         .name = "12.70", .fw_hi = 0x1270, .csus_is_dword = 0,
@@ -359,6 +391,7 @@ static const struct fw_profile FW_PROFILES[] = {
         .ld_free_sized    = 0xB890u,   .ld_ws_state_off  = 0xE8u,
         .ld_log_sink      = 0x9C01C0u,
         .o_gw_send = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x48,0x4c,0x8b,0x3d,0xf4,0xdb,0x8f,0x00},
+        .dd_set_active_slot = 0x3CDA0u, .dd_set_active = 0xA6E0u,  .dd_on_user_changed = 0xCA80u,
     },
     {
         .name = "13.40", .fw_hi = 0x1340, .csus_is_dword = 1,
@@ -650,6 +683,38 @@ static int patch_fn(pid_t pid, uintptr_t addr, const uint8_t *expected, size_t l
     return 0;
 }
 
+/* "Switching..." fix (see hook_set_active in caves/discord_cave.c). Checks that
+ * the DiscordDaemonCore vtable slot still points at SetActive and fills the cave
+ * ctx in img. Returns the slot address to patch once the cave is written, or 0. */
+static uintptr_t dd_prepare_set_active(pid_t dd_pid, const struct fw_profile *fw, uint8_t *img) {
+    if (!fw->dd_set_active_slot) return 0;
+    uintptr_t base = kernel_dynlib_mapbase_addr(dd_pid, 0);
+    if (!base) return 0;
+    uint64_t cur = 0;
+    uintptr_t slot = base + fw->dd_set_active_slot;
+    if (remote_read(dd_pid, slot, &cur, sizeof(cur)) != 0 || cur != base + fw->dd_set_active) {
+        dlog("SKIP dd_set_active: vtable slot %#lx = %#lx, expected %#lx\n",
+             (unsigned long)slot, (unsigned long)cur, (unsigned long)(base + fw->dd_set_active));
+        return 0;
+    }
+    put64(img + 0x4c8, base + fw->dd_set_active);
+    put64(img + 0x4d0, base + fw->dd_on_user_changed);
+    return slot;
+}
+
+static void dd_hook_set_active(pid_t dd_pid, uintptr_t slot, uintptr_t dd_cave) {
+    uint64_t hook = dd_cave + DD_SYM_HOOK_SET_ACTIVE;
+    uintptr_t page = slot & ~(uintptr_t)0x3fff;
+    if (kernel_mprotect(dd_pid, (intptr_t)page, 0x4000, PROT_READ | PROT_WRITE) != 0) {
+        dlog("FAIL mprotect dd_set_active slot @%#lx\n", (unsigned long)slot);
+        return;
+    }
+    int wr = remote_write_d(dd_pid, slot, &hook, sizeof(hook));
+    kernel_mprotect(dd_pid, (intptr_t)page, 0x4000, PROT_READ);
+    if (wr) dlog("FAIL write dd_set_active slot @%#lx\n", (unsigned long)slot);
+    else    dlog("hooked dd_set_active vtable slot @%#lx -> %#lx\n", (unsigned long)slot, (unsigned long)hook);
+}
+
 static int read_token_config(char *tok_out, size_t tok_cap, char *type_out, size_t type_cap, uint32_t *raw_mode_out) {
     FILE *f = fopen(TOKEN_PATH, "rb");
     if (!f) {
@@ -786,8 +851,8 @@ static void *gw_stop_thread(void *arg) {
 
 /* Release what this process owns, then exit. Hooks and caves stay in the target
  * processes; the newer copy finds and reuses them. */
-static void shutdown_for_replacement(void) {
-    dlog("stop requested by a newer copy — shutting down\n");
+static void shutdown_and_exit(const char *why) {
+    dlog("%s — shutting down\n", why);
     g_stream_http_stop = 1;
     pthread_t t;
     if (pthread_create(&t, NULL, gw_stop_thread, NULL) == 0) {
@@ -797,6 +862,63 @@ static void shutdown_for_replacement(void) {
     dlog("exiting (gateway %s)\n", g_gw_stopped ? "stopped" : "did not stop within 4 s");
     stream_log_close();
     _exit(0);
+}
+
+/* Set by the web panel's sign-out; the watcher loop then exits the payload. */
+static volatile int g_signed_out = 0;
+
+/* POST /api/logout: end this console's Discord session, forget the saved
+ * sign-in, and let the watcher close the payload. The next launch shows the
+ * sign-in page. */
+static int web_logout(char *msg, size_t cap) {
+    stream_gw_stop_all(); /* close our gateway first so it doesn't report a revoked token */
+
+    struct vault_creds c;
+    vault_zero(&c);
+    int have = (vault_load(&c) == 0);
+    /* A pasted token is another device's login: revoking it would sign that
+     * device out too, so only QR sign-ins (this console's own session) are ended. */
+    int own_session = have && c.raw_mode && strcmp(c.username, "manual") && strcmp(c.username, "migrated");
+    int revoked = 0;
+    if (own_session) {
+        char hdrs[4096];
+        snprintf(hdrs, sizeof(hdrs),
+            "Authorization: %s\r\n"
+            "Origin: https://discord.com\r\n"
+            "Referer: https://discord.com/channels/@me\r\n"
+            "%s"
+            "Content-Type: application/json\r\n",
+            c.token, dng_ident_rest_headers());
+        char *body = NULL;
+        int st = stream_https_request("discord.com", "POST", "/api/v9/auth/logout", hdrs,
+                                      "{\"provider\":null,\"voip_provider\":null}", &body, 4096);
+        free(body);
+        memset(hdrs, 0, sizeof(hdrs));
+        revoked = (st == 200 || st == 204);
+        dlog("sign-out: Discord session %s (HTTP %d)\n", revoked ? "ended" : "NOT ended", st);
+    }
+    vault_zero(&c);
+
+    if (unlink(VAULT_PATH) != 0 && errno != ENOENT) {
+        dlog("sign-out: could not remove vault.bin (errno %d)\n", errno);
+        snprintf(msg, cap, "Could not remove the saved sign-in from this PS5.");
+        return -1;
+    }
+    unlink(TOKEN_PATH);
+    unlink(MODE_PATH);
+    unlink(REAUTH_PATH);
+
+    if (!have || revoked)
+        snprintf(msg, cap, "Signed out. Discord NG is closing. Send the payload again to sign in.");
+    else if (own_session)
+        snprintf(msg, cap, "Signed out on this PS5, but Discord could not be reached to end the session. "
+                           "Remove it under Discord Settings > Devices. Send the payload again to sign in.");
+    else
+        snprintf(msg, cap, "Signed out on this PS5. Your token came from another device, which stays signed in. "
+                           "Send the payload again to sign in.");
+    dng_notify("Discord NG: signed out. Send the payload again to sign in.");
+    g_signed_out = 1;
+    return 0;
 }
 
 static void write_state_file(pid_t shell_pid, pid_t party_pid,
@@ -1006,7 +1128,7 @@ int main(void) {
 
     const struct fw_profile *fw = select_fw_profile();
     if (!fw) {
-        dlog("abort: unsupported firmware %#x (supported: 11.20, 11.60, 12.00, 12.20, 12.40, 12.70, 13.xx)\n", kernel_get_fw_version());
+        dlog("abort: unsupported firmware %#x (supported: 11.20, 11.60, 12.00, 12.20, 12.40, 12.60, 12.70, 13.xx)\n", kernel_get_fw_version());
         stream_log_close();
         return 1;
     }
@@ -1083,6 +1205,7 @@ int main(void) {
     } else {
         dlog("WARN: Go Live Avcap2 init failed\n");
     }
+    stream_http_set_logout_handler(web_logout);
     if (stream_gw_start() == 0) {
         pthread_t http_thr;
         if (pthread_create(&http_thr, NULL, go_live_http_thread, NULL) == 0) {
@@ -1128,7 +1251,8 @@ int main(void) {
         /* ~1 Hz crash/respawn detection for SceShellUI and ScePartyDaemon */
         if (++proc_tick >= 40u) {
             proc_tick = 0;
-            if (stop_requested()) shutdown_for_replacement();
+            if (stop_requested()) shutdown_and_exit("stop requested by a newer copy");
+            if (g_signed_out) shutdown_and_exit("signed out from the web panel");
             pid_t np = find_pid("SceShellUI");
             if (np > 0 && np != shell_pid) {
                 time_t now = time(NULL);
@@ -1297,8 +1421,10 @@ int main(void) {
                                                 put64(img + 0x30, ld_base + fw->ld_json_as_str);
                                                 put64(img + 0x38, ld_base + fw->ld_free_sized);
                                                 put32(img + 0x4c0, fw->ld_ws_state_off);
+                                                uintptr_t sa_slot = dd_prepare_set_active(dd_pid, fw, img);
 
                                                 if (remote_write_d(dd_pid, dd_cave, img, DD_CAVE_SIZE) == 0) {
+                                                    if (sa_slot) dd_hook_set_active(dd_pid, sa_slot, dd_cave);
                                                     patch_fn(dd_pid, ld_base + fw->ld_gw_send, fw->o_gw_send, 20, dd_cave + DD_SYM_HOOK_GW_SEND,                 "ld_gw_send");
                                                     patch_fn(dd_pid, ld_base + fw->ld_ws_poll, o_ws_poll,     17, dd_cave + DD_SYM_HOOK_WS_POLL,                 "ld_ws_poll");
                                                     patch_fn(dd_pid, ld_base + fw->ld_on_sc,   o_on_sc,       20, dd_cave + DD_SYM_HOOK_ON_STREAM_CREATE,        "ld_on_sc");

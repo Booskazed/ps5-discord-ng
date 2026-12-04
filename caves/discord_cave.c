@@ -17,6 +17,12 @@ typedef void (*fn_ws_send_text_t)(void *ws, const void *std_str);
 typedef const void *(*fn_json_get_t)(const void *json_val, const char *key);
 typedef void (*fn_json_as_str_t)(void *std_str_out, const void *json_val);
 typedef void (*fn_free_sized_t)(void *ptr, uint64_t sz);
+typedef int32_t (*fn_set_active_t)(void *core, uint64_t req_id, uint32_t active);
+typedef void (*fn_on_user_changed_t)(void *core, uint64_t user_id);
+
+/* DiscordDaemonCore fields (same on 12.40 and 13.20) */
+#define CORE_SELF_USER_ID 0xe8   /* u64 own Discord user id */
+#define CORE_ACTIVE       0xf0   /* u8, sent to PartyDaemon as the user's "active" flag */
 
 /* Must match DD_CTX_* layout in stream/stream_gw.cpp and src/main.c */
 struct discord_ctx {
@@ -57,6 +63,12 @@ struct discord_ctx {
 
     /* Per-firmware WebSocket::state offset (0xe8 on 13.x, 0xc8 on 12.20) */
     uint32_t ws_state_off;       /* 0x4c0 */
+    uint32_t _pad;               /* 0x4c4 */
+    /* SceDiscordDaemon eboot (NPXS40210): "Switching..." fix, see hook_set_active */
+    uint64_t fn_set_active;      /* 0x4c8: DiscordDaemonCore::SetActive (original) */
+    uint64_t fn_on_user_changed; /* 0x4d0: DiscordDaemonCore::OnUserChanged */
+    uint64_t cnt_set_active;     /* 0x4d8 */
+    uint64_t cnt_user_refresh;   /* 0x4e0 */
 };
 
 __attribute__((section(".ctx"), used))
@@ -148,4 +160,29 @@ void hook_on_stream_server_update(void *gw, const void *d) {
     extract_json_str(d, "endpoint",   g_ctx.ssu_endpoint,   sizeof(g_ctx.ssu_endpoint));
     extract_json_str(d, "token",      g_ctx.ssu_token,      sizeof(g_ctx.ssu_token));
     g_ctx.ssu_seq++;
+}
+
+/* DiscordDaemonCore::SetActive, through its vtable slot (core vtable +0x40).
+ *
+ * "Switching..." fix: PartyDaemon finishes a switch to Discord voice only when it
+ * sees the user's active flag change in a current-user record from the daemon.
+ * The daemon sets the flag itself once the call connects, and it only sends that
+ * record when Discord reports a user change. If that report came before the call
+ * connected, PartyDaemon still holds active=false. SetActive(true) then finds the
+ * flag already set, answers OK and sends no record, so the switch waits until
+ * some later user change (for example a Go Live start).
+ *
+ * When SetActive(true) leaves the flag set, queue the daemon's own OnUserChanged
+ * for the local user. It runs on the daemon's task queue and sends the
+ * current-user record, just as a user change from Discord would. */
+__attribute__((visibility("default")))
+int32_t hook_set_active(void *core, uint64_t req_id, uint32_t active) {
+    int32_t rc = ((fn_set_active_t)g_ctx.fn_set_active)(core, req_id, active);
+    g_ctx.cnt_set_active++;
+    const uint8_t *c = (const uint8_t *)core;
+    if (rc >= 0 && (active & 0xff) && c && c[CORE_ACTIVE] == 1 && g_ctx.fn_on_user_changed) {
+        ((fn_on_user_changed_t)g_ctx.fn_on_user_changed)(core, *(const uint64_t *)(c + CORE_SELF_USER_ID));
+        g_ctx.cnt_user_refresh++;
+    }
+    return rc;
 }

@@ -12,6 +12,7 @@ enum ra_state {
     RA_SUCCESS = 4,      /* token received and ready to save */
     RA_ERROR = 5,
     RA_CANCELLED = 6,
+    RA_CAPTCHA = 7,      /* Discord wants an hCaptcha solved before it hands over the token */
 };
 
 struct ra_snapshot {
@@ -32,5 +33,13 @@ void remote_auth_get_status(struct ra_snapshot *out);
 
 /* If state == RA_SUCCESS, copies token + username into out buffers and returns 0. */
 int remote_auth_take_result(char *token_out, size_t tok_cap, char *user_out, size_t user_cap);
+
+/* If state == RA_CAPTCHA, copies the hCaptcha site key and rqdata the setup page
+ * must show, and returns 0. */
+int remote_auth_get_captcha(char *sitekey, size_t sk_cap, char *rqdata, size_t rq_cap);
+
+/* Hand the solved hCaptcha token to the waiting sign-in. Returns 0 if a CAPTCHA
+ * was pending and the token looks valid. */
+int remote_auth_submit_captcha(const char *key);
 
 #endif

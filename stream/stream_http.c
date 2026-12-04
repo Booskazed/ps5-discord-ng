@@ -47,6 +47,7 @@ static const char INDEX_HTML[] =
 "button{flex:1;padding:12px;border:0;border-radius:8px;font-size:15px;font-weight:700;cursor:pointer}"
 ".b-go{background:#5865f2;color:#fff}.b-go:disabled{opacity:.45;cursor:not-allowed}"
 ".b-stop{background:#da373c;color:#fff}"
+".b-out{flex:none;padding:8px 14px;font-size:13px;background:#4e5058;color:#fff}.b-out:hover{background:#da373c}"
 ".err{margin-top:12px;padding:10px;border-radius:8px;background:rgba(237,66,69,.15);color:#ff8a8d;font-size:13px;display:none}"
 "</style></head><body><div class='card'>"
 "<h1>PS5 Discord Go Live <span id='pill' class='pill p-idle'>IDLE</span></h1>"
@@ -76,7 +77,17 @@ static const char INDEX_HTML[] =
 "<span>ps5-discord-ng " DNG_VERSION_FULL "</span>"
 "<a href='/api/log' style='color:#00a8fc;text-decoration:none'>Download discord-ng.log</a>"
 "</div>"
+"<div style='margin-top:14px;display:flex;justify-content:flex-end'>"
+"<button class='b-out' onclick='signOut()'>Sign out of Discord</button>"
+"</div>"
 "</div><script>"
+"async function signOut(){"
+"if(!confirm('Sign out of Discord on this PS5?\\n\\nDiscord NG will close. Send the payload again to sign in.'))return;"
+"let d={ok:false,message:'Could not reach the PS5.'};"
+"try{const r=await fetch('/api/logout',{method:'POST',headers:{'X-DNG-Action':'logout'}});d=await r.json();}catch(e){}"
+"if(!d.ok){alert(d.message||'Sign-out failed.');return;}"
+"clearInterval(timer);const c=document.querySelector('.card');"
+"c.innerHTML=\"<h1>Signed out</h1><div class='sub' id='msg'></div>\";document.getElementById('msg').textContent=d.message;}"
 "async function refresh(){"
 "try{const r=await fetch('/api/status');const s=await r.json();"
 "const p=document.getElementById('pill');const st=(s.state==='live'&&s.paused)?'paused':s.state;p.textContent=st.toUpperCase();p.className='pill p-'+st;"
@@ -96,7 +107,7 @@ static const char INDEX_HTML[] =
 "const [w,h,f,b]=document.getElementById('preset').value.split('x');"
 "await fetch('/api/start?w='+w+'&h='+h+'&fps='+f+'&bps='+b,{method:'POST'});refresh();}"
 "async function stopStream(){await fetch('/api/stop',{method:'POST'});refresh();}"
-"setInterval(refresh,1500);refresh();"
+"const timer=setInterval(refresh,1500);refresh();"
 "</script></body></html>";
 
 static void send_http(int fd, int code, const char *ctype, const char *body, size_t blen) {
@@ -131,6 +142,10 @@ static uint32_t parse_qparam(const char *path, const char *key, uint32_t def) {
     uint32_t v = (uint32_t)strtoul(p, &end, 10);
     return (end != p) ? v : def;
 }
+
+static stream_http_logout_fn g_logout_fn;
+
+void stream_http_set_logout_handler(stream_http_logout_fn fn) { g_logout_fn = fn; }
 
 static void handle_client(int cfd) {
     char req[2048];
@@ -242,6 +257,19 @@ static void handle_client(int cfd) {
     } else if (strncmp(path, "/api/stop", 9) == 0) {
         stream_gw_request_stop();
         send_http(cfd, 200, "application/json", "{\"ok\":true}", 11);
+    } else if (strcmp(method, "POST") == 0 && strcmp(path, "/api/logout") == 0) {
+        /* The custom header makes browsers preflight cross-site requests, which this
+         * server never approves, so another web page can't sign the user out. */
+        char msg[256] = "Sign-out is not available.", resp[400];
+        int ok = 0;
+        if (!strcasestr(req, "\r\nX-DNG-Action: logout")) {
+            snprintf(msg, sizeof(msg), "Missing confirmation header.");
+        } else if (g_logout_fn) {
+            ok = (g_logout_fn(msg, sizeof(msg)) == 0);
+        }
+        for (char *p = msg; *p; p++) if (*p == '"' || *p == '\\' || (unsigned char)*p < 0x20) *p = ' ';
+        int rlen = snprintf(resp, sizeof(resp), "{\"ok\":%s,\"message\":\"%s\"}", ok ? "true" : "false", msg);
+        send_http(cfd, ok ? 200 : 400, "application/json", resp, (size_t)rlen);
     } else {
         send_http(cfd, 404, "text/plain", "Not Found", 9);
     }

@@ -63,6 +63,7 @@ static const char SETUP_HTML[] =
 "<h1>PS5 Discord NG</h1>"
 "<p>Sign in with the Discord app. Your token is encrypted on-console and this setup page closes automatically.</p>"
 "<div id='status'>Connecting to Discord...</div>"
+"<div id='capbox' style='display:none;margin:12px auto'><div id='hc' style='display:inline-block'></div></div>"
 "<div id='qrbox' style='display:none'><img id='qrimg' alt='Discord QR'></div><br>"
 "<a id='openapp' class='btn' style='display:none' target='_blank'>Open in Discord App</a>"
 "<button class='btn sec' onclick='startQR()'>Refresh QR</button>"
@@ -77,13 +78,28 @@ static const char SETUP_HTML[] =
 "<input id='tok' type='password' placeholder='Discord user token'>"
 "<button id='savetok' class='btn' onclick='saveManual()' disabled>Save Token</button>"
 "</details><p style='margin-top:14px;font-size:11px;color:#72767d'>ps5-discord-ng " DNG_VERSION_FULL "</p></div><script>"
-"let lastUrl='';"
-"async function startQR(){lastUrl='';document.getElementById('status').textContent='Connecting to Discord...';"
+"let lastUrl='',capKey='',capSent=false,hcLoad=null;"
+"function loadHC(){if(!hcLoad)hcLoad=new Promise((ok,bad)=>{window.hcOnload=ok;const s=document.createElement('script');"
+"s.src='https://js.hcaptcha.com/1/api.js?render=explicit&onload=hcOnload&recaptchacompat=off';s.async=true;"
+"s.onerror=()=>{hcLoad=null;bad();};document.head.appendChild(s);});return hcLoad;}"
+"async function showCaptcha(st){const r=await fetch('/api/qr/captcha');if(!r.ok)return;const c=await r.json();"
+"const k=c.sitekey+'|'+c.rqdata;if(k===capKey)return;capKey=k;capSent=false;"
+"const box=document.getElementById('capbox');box.innerHTML=\"<div id='hc' style='display:inline-block'></div>\";box.style.display='block';"
+"try{await loadHC();}catch(e){st.textContent='Could not load the CAPTCHA. Check your connection, then click Refresh QR.';return;}"
+"const id=hcaptcha.render('hc',{sitekey:c.sitekey,theme:'dark',callback:async t=>{capSent=true;box.style.display='none';"
+"st.textContent='Checking CAPTCHA with Discord...';await fetch('/api/qr/captcha',{method:'POST',body:t});}});"
+"if(c.rqdata)hcaptcha.setData(id,{rqdata:c.rqdata});}"
+"async function startQR(){lastUrl='';capKey='';capSent=false;document.getElementById('status').textContent='Connecting to Discord...';"
 "document.getElementById('qrbox').style.display='none';document.getElementById('openapp').style.display='none';"
+"document.getElementById('capbox').style.display='none';"
 "await fetch('/api/qr/start',{method:'POST'});}"
 "async function poll(){try{const r=await fetch('/api/qr/status');const d=await r.json();"
 "const st=document.getElementById('status');"
-"if(d.state===1){st.textContent='Generating RSA-2048 key & connecting...';}"
+"if(d.state!==7)document.getElementById('capbox').style.display='none';"
+"if(d.state===7){st.style.color='';st.textContent='Discord wants to check you are human. Solve the CAPTCHA below.';"
+"document.getElementById('qrbox').style.display='none';document.getElementById('openapp').style.display='none';showCaptcha(st);}"
+"else if(d.state===3&&capSent){st.textContent='Checking CAPTCHA with Discord...';}"
+"else if(d.state===1){st.textContent='Generating RSA-2048 key & connecting...';}"
 "else if(d.state===2){st.textContent='Scan with Discord mobile app (or tap Open below)';"
 "if(d.qr_url&&d.qr_url!==lastUrl){lastUrl=d.qr_url;"
 "document.getElementById('qrimg').src='/api/qr.svg?t='+Date.now();"
@@ -116,6 +132,27 @@ static void json_escape(const char *in, char *out, size_t cap) {
         if ((unsigned char)*p >= 0x20) out[o++] = *p;
     }
     out[o] = '\0';
+}
+
+/* Read one request: headers plus the Content-Length body (a solved CAPTCHA
+ * token can be several KB, more than one recv returns). Returns bytes read. */
+static ssize_t read_request(int fd, char *buf, size_t cap) {
+    size_t n = 0, want = 0;
+    while (n + 1 < cap) {
+        ssize_t r = recv(fd, buf + n, cap - 1 - n, 0);
+        if (r <= 0) break;
+        n += (size_t)r;
+        buf[n] = '\0';
+        const char *end = strstr(buf, "\r\n\r\n");
+        if (!end) continue;
+        if (!want) {
+            const char *cl = strcasestr(buf, "\r\nContent-Length:");
+            want = (size_t)(end + 4 - buf) + (cl && cl < end ? strtoul(cl + 17, NULL, 10) : 0);
+        }
+        if (n >= want) break;
+    }
+    buf[n] = '\0';
+    return n ? (ssize_t)n : -1;
 }
 
 int setup_http_run(struct vault_creds *out_creds) {
@@ -175,10 +212,8 @@ int setup_http_run(struct vault_creds *out_creds) {
         struct timeval ctv = { .tv_sec = 3, .tv_usec = 0 };
         setsockopt(cli, SOL_SOCKET, SO_RCVTIMEO, &ctv, sizeof(ctv));
 
-        char req[2048];
-        ssize_t n = recv(cli, req, sizeof(req) - 1, 0);
-        if (n <= 0) { close(cli); continue; }
-        req[n] = '\0';
+        static char req[24576];
+        if (read_request(cli, req, sizeof(req)) <= 0) { close(cli); continue; }
 
         if (strncmp(req, "GET / ", 6) == 0 || strncmp(req, "GET /index.html", 15) == 0) {
             send_http(cli, "200 OK", "text/html; charset=utf-8", SETUP_HTML);
@@ -206,6 +241,29 @@ int setup_http_run(struct vault_creds *out_creds) {
                 "{\"state\":%d,\"qr_url\":\"%s\",\"username\":\"%s\",\"error\":\"%s\"}",
                 (int)s.state, q_esc, u_esc, e_esc);
             send_http(cli, "200 OK", "application/json", resp);
+        } else if (strncmp(req, "GET /api/qr/captcha", 19) == 0) {
+            static char sitekey[64], rqdata[8192], sk_esc[128], rq_esc[16384], resp[16640];
+            if (remote_auth_get_captcha(sitekey, sizeof(sitekey), rqdata, sizeof(rqdata)) == 0) {
+                json_escape(sitekey, sk_esc, sizeof(sk_esc));
+                json_escape(rqdata, rq_esc, sizeof(rq_esc));
+                snprintf(resp, sizeof(resp), "{\"sitekey\":\"%s\",\"rqdata\":\"%s\"}", sk_esc, rq_esc);
+                send_http(cli, "200 OK", "application/json", resp);
+            } else {
+                send_http(cli, "404 Not Found", "application/json", "{\"error\":\"no captcha pending\"}");
+            }
+        } else if (strncmp(req, "POST /api/qr/captcha", 20) == 0) {
+            char *body = strstr(req, "\r\n\r\n");
+            if (body) {
+                body += 4;
+                size_t len = strlen(body);
+                while (len > 0 && (body[len - 1] == '\r' || body[len - 1] == '\n' || body[len - 1] == ' ')) len--;
+                body[len] = '\0';
+            }
+            if (body && remote_auth_submit_captcha(body) == 0) {
+                send_http(cli, "200 OK", "application/json", "{\"ok\":true}");
+            } else {
+                send_http(cli, "400 Bad Request", "application/json", "{\"error\":\"no captcha pending or bad token\"}");
+            }
         } else if (strncmp(req, "POST /api/manual", 16) == 0) {
             const char *body = strstr(req, "\r\n\r\n");
             if (body) {
