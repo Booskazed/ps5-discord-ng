@@ -438,6 +438,8 @@ static const struct fw_profile FW_PROFILES[] = {
         .ld_free_sized    = 0xB890u,   .ld_ws_state_off  = 0xE8u,
         .ld_log_sink      = 0x9C01C0u,
         .o_gw_send = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x48,0x4c,0x8b,0x3d,0xf4,0xdb,0x8f,0x00},
+        /* SceDiscordDaemon matches 13.20 apart from its version strings and build ID. */
+        .dd_set_active_slot = 0x3CDA0u, .dd_set_active = 0xA6E0u,  .dd_on_user_changed = 0xCA80u,
     },
     {
         .name = "13.60", .fw_hi = 0x1360, .csus_is_dword = 1,
