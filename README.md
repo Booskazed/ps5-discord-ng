@@ -78,6 +78,7 @@ Download the latest `ps5-discord-ng.elf` from [GitHub Releases](https://github.c
 | **11.20** | Offsets verified | Dynamic on-console HBC patcher | Ready for on-console testing. |
 | **11.60** | Offsets verified | Dynamic on-console HBC patcher | Ready for on-console testing. |
 | **12.00** | Offsets verified | Dynamic on-console HBC patcher | Ready for on-console testing. |
+| **12.02** | Offsets verified | Dynamic on-console HBC patcher | Ready for on-console testing. |
 | **12.20** | Verified | Verified | Verified on-console. |
 | **12.40** | Offsets verified | Dynamic on-console HBC patcher | Ready for on-console testing. |
 | **12.60** | Offsets verified | Dynamic on-console HBC patcher | Ready for on-console testing. |
