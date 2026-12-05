@@ -180,10 +180,7 @@ static bool is_title_id(const std::string &tid) {
 
 static std::string discord_external_asset(const std::string &url, const std::string &token) {
     std::string path = std::string("/api/v9/applications/") + DNG_PRESENCE_APP_ID + "/external-assets";
-    std::string hdrs = std::string(dng_ident_rest_headers()) +
-                       "Origin: https://discord.com\r\n"
-                       "Referer: https://discord.com/channels/@me\r\n"
-                       "Authorization: " + token + "\r\nContent-Type: application/json\r\n";
+    std::string hdrs = "Authorization: " + token + "\r\nContent-Type: application/json\r\n";
     std::string req = json({{"urls", json::array({url})}}).dump();
     char *body = NULL;
     int st = stream_https_request("discord.com", "POST", path.c_str(), hdrs.c_str(), req.c_str(), &body, 16 * 1024);
@@ -1247,14 +1244,14 @@ static void *main_gw_thread(void *arg) {
                             };
                             ws_send_json(ws, res);
                         } else {
-                            /* Same shape as the web client's IDENTIFY. */
+                            /* Same IDENTIFY as the PS5's own ShellUI Discord client. */
                             json ident = {
                                 {"op", 2},
                                 {"d", {
                                     {"token", g_token},
-                                    {"capabilities", DNG_IDENT_CAPABILITIES},
-                                    {"properties", json::parse(dng_ident_identify_props(), nullptr, false)},
-                                    {"client_state", {{"guild_versions", json::object()}}}
+                                    {"intents", DNG_SHELLUI_INTENTS},
+                                    {"capabilities", DNG_SHELLUI_CAPABILITIES},
+                                    {"properties", json::parse(DNG_SHELLUI_PROPERTIES)}
                                 }}
                             };
                             ws_send_json(ws, ident);
@@ -1315,8 +1312,8 @@ static void *main_gw_thread(void *arg) {
                             log_redact_secret(sid.c_str());
                             slog("[gw] READY in_voice=%d\n", !found_cid.empty());
                         } else if (evt == "READY_SUPPLEMENTAL") {
-                            /* With the web client's capabilities, guild voice states can
-                             * arrive here instead of in READY. */
+                            /* With PRIORITIZED_READY_PAYLOAD (capability 32), guild voice
+                             * states can arrive here instead of in READY. */
                             std::string gid, cid, vsid;
                             pthread_mutex_lock(&g_mtx);
                             std::string uid = g_st.user_id;

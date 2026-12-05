@@ -1213,7 +1213,6 @@ int main(void) {
         stream_log_close();
         return 1;
     }
-    dng_ident_init(); /* before any Discord request, including QR sign-in */
 
     struct vault_creds creds;
     vault_zero(&creds);

@@ -20,7 +20,6 @@
 
 static pthread_once_t g_once = PTHREAD_ONCE_INIT;
 static char g_ua[160];
-static char g_identify[1024];
 static char g_rest[2048];
 
 static void uuid4(char out[37]) {
@@ -88,8 +87,6 @@ static void init_once(void) {
     uuid4(launch_id);
     uuid4(heartbeat_id);
 
-    super_props(g_identify, sizeof(g_identify), build, launch_id, ",\"is_fast_connect\":true");
-
     char rest_props[1024], extra[128], b64[1400];
     snprintf(extra, sizeof(extra),
              ",\"client_heartbeat_session_id\":\"%s\",\"client_app_state\":\"focused\"", heartbeat_id);
@@ -117,6 +114,5 @@ const char *dng_ident_user_agent(void) {
     return g_ua;
 }
 
-const char *dng_ident_identify_props(void) { dng_ident_init(); return g_identify; }
 
 const char *dng_ident_rest_headers(void) { dng_ident_init(); return g_rest; }
