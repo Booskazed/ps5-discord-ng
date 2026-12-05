@@ -521,19 +521,29 @@ static void *stream_session_thread(void *arg) {
     cfg        = g_req_cfg;
     pthread_mutex_unlock(&g_mtx);
 
-    /* Parse endpoint host[:port] */
+    /* Discord's STREAM_SERVER_UPDATE endpoint is host[:port][/path]. The path is
+     * part of the stream server URL, so keep it: dropping it makes the server
+     * answer 404 and the live never starts. */
     std::string host = endpoint;
     uint16_t port = 443;
-    auto colon = host.rfind(':');
+    std::string path = "/";
+    auto slash = host.find('/');
+    std::string authority = host.substr(0, slash);
+    if (slash != std::string::npos) path = host.substr(slash);
+    auto colon = authority.rfind(':');
     if (colon != std::string::npos) {
-        port = (uint16_t)atoi(host.c_str() + colon + 1);
-        host = host.substr(0, colon);
+        port = (uint16_t)atoi(authority.c_str() + colon + 1);
+        host = authority.substr(0, colon);
+    } else {
+        host = authority;
     }
+    if (path.empty() || path.back() != '/') path += '/';
+    path += "?v=8";
 
-    slog("[stream] connecting to wss://%s:%u/?v=8 (server_id=%s chan=%s)\n",
-         host.c_str(), (unsigned)port, server_id.c_str(), channel_id.c_str());
+    slog("[stream] connecting to wss://%s:%u%s (server_id=%s chan=%s)\n",
+         host.c_str(), (unsigned)port, path.c_str(), server_id.c_str(), channel_id.c_str());
 
-    stream_ws_t *vws = stream_ws_connect(host.c_str(), port, "/?v=8");
+    stream_ws_t *vws = stream_ws_connect(host.c_str(), port, path.c_str());
     if (!vws) {
         pthread_mutex_lock(&g_mtx);
         g_st.state = STREAM_STATE_ERROR;

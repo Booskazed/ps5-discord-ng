@@ -16,6 +16,12 @@
 #define RTP_PT_H264 103
 #define RTP_PT_OPUS 120
 #define H264_MAX_RTP_PAYLOAD 1150
+/* 13.60's hardware encoder slices every macroblock row, so one 1080p frame
+ * carries ~70 NAL units (SPS+PPS+68 slices) instead of a handful. Keep enough
+ * slots for the whole frame: send_h264 used to stop at 32, which dropped the
+ * tail of every frame (and the DAVE supplemental trailer with it), leaving the
+ * viewer with undecryptable video — black picture, audio fine, PLI storm. */
+#define H264_MAX_NALS 1024
 
 struct stream_rtp {
     int fd;
@@ -212,9 +218,10 @@ static size_t find_start_code(const uint8_t *buf, size_t len, size_t pos, size_t
 int stream_rtp_send_h264(stream_rtp_t *r, const uint8_t *annexb, size_t len, uint32_t rtp_ts) {
     if (!r || !annexb || len == 0) return -1;
 
-    /* Collect NAL unit slices in this frame (typically 1..4: SPS, PPS, IDR or P) */
-    const uint8_t *nal_ptr[32];
-    size_t nal_len[32];
+    /* Collect NAL unit slices in this frame. 13.60 sends one slice per
+     * macroblock row (SPS + PPS + ~68 slices), not 1..4 NALs. */
+    static const uint8_t *nal_ptr[H264_MAX_NALS];
+    static size_t nal_len[H264_MAX_NALS];
     int nal_cnt = 0;
 
     size_t sc_len = 0;
@@ -225,11 +232,13 @@ int stream_rtp_send_h264(stream_rtp_t *r, const uint8_t *annexb, size_t len, uin
         nal_len[0] = len;
         nal_cnt = 1;
     } else {
-        while (pos < len && nal_cnt < 32) {
+        int overflow = 0;
+        while (pos < len) {
             size_t start = pos + sc_len;
             size_t next_sc_len = 0;
             size_t next = find_start_code(annexb, len, start, &next_sc_len);
             if (next > start) {
+                if (nal_cnt >= H264_MAX_NALS) { overflow = 1; break; }
                 nal_ptr[nal_cnt] = annexb + start;
                 nal_len[nal_cnt] = next - start;
                 nal_cnt++;
@@ -237,6 +246,22 @@ int stream_rtp_send_h264(stream_rtp_t *r, const uint8_t *annexb, size_t len, uin
             pos = next;
             sc_len = next_sc_len;
         }
+        if (overflow) {
+            /* More slices than the table holds. Send the frame as one unit:
+             * every byte (including the DAVE trailer) stays in order, and the
+             * receiving depacketizer reassembles it byte-for-byte. */
+            nal_ptr[0] = annexb;
+            nal_len[0] = len;
+            nal_cnt = 1;
+            slog("[rtp] H.264 frame exceeds %d NALs, sending as one unit\n",
+                 H264_MAX_NALS);
+        }
+    }
+
+    static int nals_logged;
+    if (!nals_logged && nal_cnt > 1) {
+        nals_logged = 1;
+        slog("[rtp] H.264 frame carries %d NAL units\n", nal_cnt);
     }
 
     int pkts = 0;
