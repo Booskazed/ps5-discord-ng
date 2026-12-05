@@ -46,7 +46,15 @@ struct shellui_ctx {
     /* Token config (NUL-terminated ASCII) */
     char token[256];                /* 0x80 */
     char token_type[32];            /* 0x180: "Bearer" or "" */
+
+    /* Last gateway IDENTIFY sent by ShellUI, token redacted (diagnostics) */
+    uint32_t ident_seq;             /* 0x1a0: incremented after each capture */
+    uint32_t ident_len;             /* 0x1a4: bytes in the buffer at IDENT_OFF */
 };
+
+/* Capture buffer past the trampolines; must match SH_IDENT_OFF/SH_IDENT_CAP in src/main.c */
+#define IDENT_OFF 0xC80u
+#define IDENT_CAP 0x380u
 
 __attribute__((section(".ctx"), used))
 volatile struct shellui_ctx g_ctx;
@@ -140,9 +148,47 @@ void hook_get_token(void *self, void *cancel_tok) {
  * In raw_mode, strips the leading space in `"token":" <raw>"` caused by
  * String.Concat("", " ", token).
  */
+static int match_at(const struct mono_string *msg, int i, const char *s) {
+    for (int j = 0; s[j]; j++) {
+        if (i + j >= msg->length || msg->chars[i + j] != (uint16_t)(uint8_t)s[j]) return 0;
+    }
+    return 1;
+}
+
+/* Copy a gateway IDENTIFY (op 2) to the capture buffer with the token value
+ * replaced, so the payload can log what ShellUI identifies as. */
+static void capture_identify(const struct mono_string *msg) {
+    int len = msg->length, is_identify = 0;
+    for (int i = 0; i < len; i++) {
+        if (match_at(msg, i, "\"op\":2") &&
+            (i + 6 >= len || msg->chars[i + 6] < '0' || msg->chars[i + 6] > '9')) {
+            is_identify = 1;
+            break;
+        }
+    }
+    if (!is_identify) return;
+    volatile char *dst = (volatile char *)((uintptr_t)&g_ctx + IDENT_OFF);
+    const char *redacted = "<redacted>";
+    uint32_t out = 0;
+    for (int i = 0; i < len && out < IDENT_CAP - 1; i++) {
+        dst[out++] = (char)(msg->chars[i] & 0x7f);
+        if (match_at(msg, i, "\"token\":\"")) {
+            for (int j = 1; j < 9 && out < IDENT_CAP - 1; j++) dst[out++] = (char)msg->chars[i + j];
+            for (int j = 0; redacted[j] && out < IDENT_CAP - 1; j++) dst[out++] = redacted[j];
+            i += 9;
+            while (i < len && msg->chars[i] != '"') i++;
+            i--; /* the loop copies the closing quote next */
+        }
+    }
+    dst[out] = '\0';
+    g_ctx.ident_len = out;
+    g_ctx.ident_seq++;
+}
+
 __attribute__((used))
 int32_t hook_send_text(void *handle, struct mono_string *msg) {
     g_ctx.cnt_send_text++;
+    if (msg && msg->length > 0 && msg->length < 0x4000) capture_identify(msg);
     if (g_ctx.raw_mode && msg && msg->length >= 10 && msg->length < 3800) {
         int32_t len = msg->length;
         static const char needle[11] = "\"token\":\" ";

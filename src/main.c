@@ -979,6 +979,22 @@ static int web_logout(char *msg, size_t cap) {
     return 0;
 }
 
+/* Log the gateway IDENTIFY ShellUI's own Discord client last sent, as captured
+ * (token already redacted) by hook_send_text in caves/shellui_cave.c. */
+#define SH_CTX_IDENT_SEQ 0x1a0u
+#define SH_IDENT_OFF     0xC80u
+#define SH_IDENT_CAP     0x380u
+static void log_shellui_identify(pid_t shell_pid, uintptr_t sh_cave, uint32_t *last_seq) {
+    uint32_t hdr[2] = {0, 0}; /* ident_seq, ident_len */
+    if (remote_read(shell_pid, sh_cave + SH_CTX_IDENT_SEQ, hdr, sizeof(hdr)) || hdr[0] == *last_seq) return;
+    *last_seq = hdr[0];
+    char buf[SH_IDENT_CAP];
+    uint32_t n = hdr[1] < SH_IDENT_CAP - 1 ? hdr[1] : SH_IDENT_CAP - 1;
+    if (remote_read(shell_pid, sh_cave + SH_IDENT_OFF, buf, n)) return;
+    buf[n] = '\0';
+    dlog("ShellUI Discord IDENTIFY #%u: %s\n", hdr[0], buf);
+}
+
 static void write_state_file(pid_t shell_pid, pid_t party_pid,
                              uintptr_t da_base, uintptr_t mono_base, uintptr_t sh_cave,
                              uintptr_t pd_base, uintptr_t pd_cave) {
@@ -1302,6 +1318,7 @@ int main(void) {
     time_t last_shell_restart = 0;
     int shell_restart_burst = 0;
     int shell_reinstall_disabled = 0;
+    uint32_t last_ident_seq = 0;
 
     for (;;) {
         hermes_ui_poll(shell_pid, remote_read, remote_write_live);
@@ -1401,6 +1418,7 @@ int main(void) {
             /* Mirror Sony's own party / Discord daemon logs (read-only diagnostics) */
             if (pd_base && fw->pd_log_ring)
                 syslog_pump_party(party_pid, pd_base + fw->pd_log_ring);
+            if (sh_cave) log_shellui_identify(shell_pid, sh_cave, &last_ident_seq);
             if (last_ld_base && fw->ld_log_sink) {
                 pid_t ddp = find_pid("SceDiscordDaemon");
                 if (ddp > 0) syslog_pump_daemon(ddp, last_ld_base + fw->ld_log_sink);
