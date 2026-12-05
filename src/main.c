@@ -228,6 +228,9 @@ static const struct fw_profile FW_PROFILES[] = {
         .ld_free_sized    = 0xC780u,   .ld_ws_state_off  = 0xE8u,
         .ld_log_sink      = 0x8C41A0u,
         .o_gw_send = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x28,0x4c,0x8b,0x3d,0xdc,0xf8,0x7b,0x00},
+        /* SceDiscordDaemon matches 12.40 apart from small code shifts: same vtable slot,
+         * SetActive and OnUserChanged instruction-identical. */
+        .dd_set_active_slot = 0x58DA0u, .dd_set_active = 0x11B50u, .dd_on_user_changed = 0x14FB0u,
     },
     {
         .name = "12.00", .fw_hi = 0x1200, .csus_is_dword = 0,
