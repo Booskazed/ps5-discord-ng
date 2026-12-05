@@ -14,8 +14,18 @@
 const fs = require('fs');
 const path = require('path');
 
-const WH_TOOLS = 'C:/Users/RebelGiraffe/Documents/dev/ps5-wh-widgets/tools';
-const KB_SPRX  = process.env.HBC_DUMPS_DIR;
+// HBC_TOOLS_DIR: folder with hbc.js, hbc_rebuild.js and make_delta.js.
+// HBC_DUMPS_DIR: folder with one subfolder per firmware, each holding rnps/NPXS40036.hbc.
+function requireDir(name) {
+  const dir = process.env[name];
+  if (!dir || !fs.existsSync(dir)) {
+    console.error(`Set ${name} to an existing folder (see the top of this script).`);
+    process.exit(1);
+  }
+  return dir;
+}
+const WH_TOOLS = requireDir('HBC_TOOLS_DIR');
+const KB_SPRX  = requireDir('HBC_DUMPS_DIR');
 const REPO     = path.resolve(__dirname, '..');
 
 const { HBC, loadOpcodes } = require(path.join(WH_TOOLS, 'hbc.js'));

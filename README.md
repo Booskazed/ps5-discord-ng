@@ -170,8 +170,10 @@ wsl -e bash src/build_payload.sh
 The unified payload is written to `out/ps5-discord-ng.elf`. To rebuild the embedded Hermes HBC deltas (requires stock `NPXS40036.hbc` dumps), run:
 
 ```bash
-node native_ui/build_hbc_deltas.js
+HBC_TOOLS_DIR=/path/to/hbc-tools HBC_DUMPS_DIR=/path/to/dumps node native_ui/build_hbc_deltas.js
 ```
+
+`HBC_TOOLS_DIR` holds `hbc.js`, `hbc_rebuild.js` and `make_delta.js`. `HBC_DUMPS_DIR` has one folder per firmware (e.g. `13.20/rnps/NPXS40036.hbc`).
 
 ### Source Layout
 
