@@ -687,15 +687,33 @@ static void make_abs_jmp14(uint8_t *dst, uint64_t target, size_t total_len) {
     for (size_t i = 14; i < total_len; i++) dst[i] = 0x90;
 }
 
+/* Is cur an earlier copy's hook, i.e. a jmp into a cave of ours? Caves are page
+ * mappings that start with a "DSCNG" magic. */
+static int is_our_hook(pid_t pid, const uint8_t *cur, uint64_t *old_target) {
+    static const uint8_t jmp_abs[6] = {0xff, 0x25, 0x00, 0x00, 0x00, 0x00};
+    if (memcmp(cur, jmp_abs, sizeof(jmp_abs)) != 0) return 0;
+    memcpy(old_target, cur + 6, 8);
+    uint8_t magic[5];
+    return remote_read(pid, (uintptr_t)(*old_target & ~(uint64_t)0x3fff), magic, sizeof(magic)) == 0 &&
+           memcmp(magic, "DSCNG", sizeof(magic)) == 0;
+}
+
+/* Hooks addr with a jmp to target. A hook left by an earlier copy is moved to
+ * target too: its cave holds that copy's sign-in, which may since have been
+ * revoked or replaced. */
 static int patch_fn(pid_t pid, uintptr_t addr, const uint8_t *expected, size_t len, uint64_t target, const char *name) {
     uint8_t cur[32];
     if (remote_read(pid, addr, cur, len)) {
         dlog("FAIL read %s @%#lx\n", name, (unsigned long)addr);
         return -1;
     }
+    uint64_t old_target = 0;
     if (memcmp(cur, expected, len) != 0) {
-        dlog("SKIP/MISMATCH %s @%#lx (already hooked or wrong FW)\n", name, (unsigned long)addr);
-        return -2;
+        if (!is_our_hook(pid, cur, &old_target)) {
+            dlog("SKIP/MISMATCH %s @%#lx (hooked by something else or wrong FW)\n", name, (unsigned long)addr);
+            return -2;
+        }
+        if (old_target == target) return 0;
     }
     uint8_t jmp[32];
     make_abs_jmp14(jmp, target, len);
@@ -712,7 +730,11 @@ static int patch_fn(pid_t pid, uintptr_t addr, const uint8_t *expected, size_t l
         dlog("FAIL write %s @%#lx\n", name, (unsigned long)addr);
         return -1;
     }
-    dlog("hooked %s @%#lx -> %#lx\n", name, (unsigned long)addr, (unsigned long)target);
+    if (old_target)
+        dlog("re-hooked %s @%#lx -> %#lx (was %#lx)\n", name, (unsigned long)addr, (unsigned long)target,
+             (unsigned long)old_target);
+    else
+        dlog("hooked %s @%#lx -> %#lx\n", name, (unsigned long)addr, (unsigned long)target);
     return 0;
 }
 
@@ -883,7 +905,8 @@ static void *gw_stop_thread(void *arg) {
 }
 
 /* Release what this process owns, then exit. Hooks and caves stay in the target
- * processes; the newer copy finds and reuses them. */
+ * processes; the newer copy moves the SceShellUI and ScePartyDaemon hooks to its
+ * own caves and reuses the others. */
 static void shutdown_and_exit(const char *why) {
     dlog("%s — shutting down\n", why);
     g_stream_http_stop = 1;
