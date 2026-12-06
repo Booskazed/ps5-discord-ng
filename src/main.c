@@ -985,8 +985,14 @@ static int web_logout(char *msg, size_t cap) {
 #define SH_IDENT_OFF     0xC80u
 #define SH_IDENT_CAP     0x380u
 static void log_shellui_identify(pid_t shell_pid, uintptr_t sh_cave, uint32_t *last_seq) {
-    uint32_t hdr[2] = {0, 0}; /* ident_seq, ident_len */
-    if (remote_read(shell_pid, sh_cave + SH_CTX_IDENT_SEQ, hdr, sizeof(hdr)) || hdr[0] == *last_seq) return;
+    static uint32_t last_stale;
+    uint32_t hdr[3] = {0, 0, 0}; /* ident_seq, ident_len, ident_stale */
+    if (remote_read(shell_pid, sh_cave + SH_CTX_IDENT_SEQ, hdr, sizeof(hdr))) return;
+    if (hdr[2] != last_stale) {
+        last_stale = hdr[2];
+        if (hdr[2]) dlog("ShellUI sent an old Discord token; replaced it with the current one (%u so far)\n", hdr[2]);
+    }
+    if (hdr[0] == *last_seq) return;
     *last_seq = hdr[0];
     char buf[SH_IDENT_CAP];
     uint32_t n = hdr[1] < SH_IDENT_CAP - 1 ? hdr[1] : SH_IDENT_CAP - 1;
@@ -1038,6 +1044,7 @@ static int install_shellui(pid_t shell_pid, const struct fw_profile *fw,
     }
     dlog("SceShellUI RWX cave @%#lx\n", (unsigned long)sh_cave);
 
+    _Static_assert(sizeof(shellui_cave_bin) <= TRAMP_GET_AVAIL_OFF, "ShellUI cave code overlaps its trampolines");
     uint8_t *img = calloc(1, SH_CAVE_SIZE);
     memcpy(img, shellui_cave_bin, sizeof(shellui_cave_bin));
 

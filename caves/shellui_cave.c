@@ -50,6 +50,7 @@ struct shellui_ctx {
     /* Last gateway IDENTIFY sent by ShellUI, token redacted (diagnostics) */
     uint32_t ident_seq;             /* 0x1a0: incremented after each capture */
     uint32_t ident_len;             /* 0x1a4: bytes in the buffer at IDENT_OFF */
+    uint32_t ident_stale;           /* 0x1a8: messages sent with an old token, replaced */
 };
 
 /* Capture buffer past the trampolines; must match SH_IDENT_OFF/SH_IDENT_CAP in src/main.c */
@@ -145,8 +146,13 @@ void hook_get_token(void *self, void *cancel_tok) {
 }
 
 /* Hook 7: MsgApi.sceMsgSendTextMessageDiscord (13.20 0x55f00)
- * In raw_mode, strips the leading space in `"token":" <raw>"` caused by
- * String.Concat("", " ", token).
+ * Sets the "token" value of each outgoing gateway message to the current
+ * token. ShellUI sends String.Concat(type, " ", token), so in raw_mode this
+ * strips the leading space in `"token":" <raw>"`.
+ *
+ * ShellUI keeps the token GetDiscordAccessToken gave it until it restarts. After
+ * a new sign-in (the payload sent again with a new token) it would still send
+ * the old one, which Discord may have revoked; ident_stale counts those.
  */
 static int match_at(const struct mono_string *msg, int i, const char *s) {
     for (int j = 0; s[j]; j++) {
@@ -185,37 +191,48 @@ static void capture_identify(const struct mono_string *msg) {
     g_ctx.ident_seq++;
 }
 
+/* minsize: vectorized copy loops would push the code into the trampolines at 0xC00 */
+__attribute__((minsize, noinline))
+static struct mono_string *with_current_token(struct mono_string *msg) {
+    int len = msg->length, start = -1;
+    for (int i = 0; i + 9 <= len; i++) {
+        if (match_at(msg, i, "\"token\":\"")) { start = i + 9; break; }
+    }
+    if (start < 0) return msg;
+    int end = start;
+    while (end < len && msg->chars[end] != '"') end++;
+    if (end >= len) return msg;
+
+    /* What ShellUI sends for the current token: "<type> <token>" */
+    char cur[sizeof(g_ctx.token_type) + 1 + sizeof(g_ctx.token)];
+    int n = 0;
+    for (int j = 0; j < (int)sizeof(g_ctx.token_type) && g_ctx.token_type[j]; j++) cur[n++] = g_ctx.token_type[j];
+    int tok_at = n + 1;
+    cur[n++] = ' ';
+    for (int j = 0; j < (int)sizeof(g_ctx.token) && g_ctx.token[j]; j++) cur[n++] = g_ctx.token[j];
+
+    int same = (end - start == n);
+    for (int j = 0; same && j < n; j++) same = (msg->chars[start + j] == (uint16_t)(uint8_t)cur[j]);
+    if (!same) g_ctx.ident_stale++;
+    if (same && !g_ctx.raw_mode) return msg;
+
+    char tmp[3840];
+    int out = 0, from = g_ctx.raw_mode ? tok_at : 0;
+    if (start + (n - from) + (len - end) >= (int)sizeof(tmp)) return msg;
+    for (int i = 0; i < start; i++) tmp[out++] = (char)(msg->chars[i] & 0x7f);
+    for (int j = from; j < n; j++) tmp[out++] = cur[j];
+    for (int i = end; i < len; i++) tmp[out++] = (char)(msg->chars[i] & 0x7f);
+    tmp[out] = '\0';
+    fn_mono_domain_get dom_get = (fn_mono_domain_get)g_ctx.mono_domain_get;
+    fn_mono_string_new str_new = (fn_mono_string_new)g_ctx.mono_string_new;
+    return (struct mono_string *)str_new(dom_get(), tmp);
+}
+
 __attribute__((used))
 int32_t hook_send_text(void *handle, struct mono_string *msg) {
     g_ctx.cnt_send_text++;
     if (msg && msg->length > 0 && msg->length < 0x4000) capture_identify(msg);
-    if (g_ctx.raw_mode && msg && msg->length >= 10 && msg->length < 3800) {
-        int32_t len = msg->length;
-        static const char needle[11] = "\"token\":\" ";
-        int found = -1;
-        for (int i = 0; i <= len - 10; i++) {
-            int ok = 1;
-            for (int j = 0; j < 10; j++) {
-                if (msg->chars[i + j] != (uint16_t)(uint8_t)needle[j]) {
-                    ok = 0;
-                    break;
-                }
-            }
-            if (ok) { found = i + 9; break; }
-        }
-        if (found >= 0) {
-            char tmp[3840];
-            int out = 0;
-            for (int i = 0; i < len && out < (int)sizeof(tmp) - 1; i++) {
-                if (i == found) continue;
-                tmp[out++] = (char)(msg->chars[i] & 0x7f);
-            }
-            tmp[out] = '\0';
-            fn_mono_domain_get dom_get = (fn_mono_domain_get)g_ctx.mono_domain_get;
-            fn_mono_string_new str_new = (fn_mono_string_new)g_ctx.mono_string_new;
-            msg = (struct mono_string *)str_new(dom_get(), tmp);
-        }
-    }
+    if (msg && msg->length >= 10 && msg->length < 3500) msg = with_current_token(msg);
     fn_send_text_orig orig = (fn_send_text_orig)g_ctx.orig_send_text_tramp;
     return orig(handle, msg);
 }
