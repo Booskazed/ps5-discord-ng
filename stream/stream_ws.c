@@ -451,18 +451,22 @@ int stream_https_request(const char *host, const char *method, const char *path,
     if (tls_open("https", host, 443, &fd, &ctx, &ssl) != 0) return -1;
 
     size_t blen = body ? strlen(body) : 0;
+    /* The web client User-Agent unless the caller's headers bring their own. */
+    int own_ua = headers && (!strncmp(headers, "User-Agent:", 11) || strstr(headers, "\r\nUser-Agent:"));
+    const char *ua = own_ua ? "" : dng_ident_user_agent();
     /* Sized to fit: a solved CAPTCHA token alone can be several KB. */
     size_t hcap = 512 + strlen(method) + strlen(path) + strlen(host) +
-                  strlen(dng_ident_user_agent()) + (headers ? strlen(headers) : 0);
+                  strlen(ua) + (headers ? strlen(headers) : 0);
     char *hdr = malloc(hcap);
     int hl = hdr ? snprintf(hdr, hcap,
         "%s %s HTTP/1.1\r\n"
         "Host: %s\r\n"
-        "User-Agent: %s\r\n"
+        "%s%s%s"
         "%s"
         "Content-Length: %zu\r\n"
         "Connection: close\r\n\r\n",
-        method, path, host, dng_ident_user_agent(), headers ? headers : "", blen) : -1;
+        method, path, host, own_ua ? "" : "User-Agent: ", ua, own_ua ? "" : "\r\n",
+        headers ? headers : "", blen) : -1;
     int status = -1;
     char *resp = NULL;
     if (hl <= 0 || hl >= (int)hcap ||

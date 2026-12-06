@@ -7,8 +7,9 @@
  *
  * Once signed in, the payload's gateway client identifies exactly like the
  * PS5's own ShellUI Discord client (Sce.Vsh.DiscordAccessor), which uses the
- * same token on the same console. Its signed-in REST calls carry no web
- * client headers, since ShellUI makes no signed-in REST calls to copy.
+ * same token on the same console. ShellUI makes no signed-in REST calls to
+ * copy, so the payload's signed-in REST calls present the PS5's
+ * SceDiscordDaemon, which does.
  */
 #ifndef DISCORD_IDENT_H
 #define DISCORD_IDENT_H
@@ -33,6 +34,10 @@ const char *dng_ident_user_agent(void);
  * Accept, Accept-Language, X-Debug-Options, X-Discord-Locale and
  * X-Super-Properties. Callers add Origin and Referer for the page they act from. */
 const char *dng_ident_rest_headers(void);
+
+/* REST headers ("Name: value\r\n" lines) the PS5's own SceDiscordDaemon sends:
+ * its User-Agent and X-Super-Properties. For signed-in REST calls. */
+const char *dng_ident_console_rest_headers(void);
 
 #ifdef __cplusplus
 }

@@ -116,3 +116,28 @@ const char *dng_ident_user_agent(void) {
 
 
 const char *dng_ident_rest_headers(void) { dng_ident_init(); return g_rest; }
+
+/* SceDiscordDaemon (Discord Social SDK 1.8.21747, FW 12.x/13.x) REST identity:
+ * its HTTP template User-Agent and the super properties it sends, keys sorted
+ * as its JSON writer emits them. */
+#define CONSOLE_UA "Discord/1.0 SceHttp2/5.000"
+#define CONSOLE_PROPS                                                                     \
+    "{\"browser\":\"Discord Embedded\",\"browser_user_agent\":\"Discord Embedded/1.8.21747\"," \
+    "\"browser_version\":\"1.8.21747\",\"client_build_number\":21747,"                    \
+    "\"client_version\":\"1.8.21747\",\"design_id\":0,\"native_build_number\":21747,"     \
+    "\"os\":\"Playstation\",\"release_channel\":\"unknown\"}"
+
+static pthread_once_t g_console_once = PTHREAD_ONCE_INIT;
+static char g_console[512];
+
+static void console_init_once(void) {
+    char b64[400];
+    base64(CONSOLE_PROPS, b64, sizeof(b64));
+    snprintf(g_console, sizeof(g_console),
+             "User-Agent: " CONSOLE_UA "\r\nX-Super-Properties: %s\r\n", b64);
+}
+
+const char *dng_ident_console_rest_headers(void) {
+    pthread_once(&g_console_once, console_init_once);
+    return g_console;
+}
