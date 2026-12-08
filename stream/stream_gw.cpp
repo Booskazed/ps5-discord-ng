@@ -14,6 +14,7 @@ extern "C" {
 #include <openssl/sha.h>
 #include <ps5/mdbg.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
@@ -886,6 +887,95 @@ static void *stream_session_thread(void *arg) {
 }
 
 /* ---- Main Discord Gateway v10 Thread ---- */
+struct cached_vc {
+    std::string id;
+    std::string name;
+    std::string cat_name;
+    int cat_pos;
+    int pos;
+};
+
+struct cached_guild {
+    std::string id;
+    std::string name;
+    std::vector<cached_vc> channels;
+};
+
+static std::vector<cached_guild> g_guilds;
+static uint32_t    g_vc_cmd_seq = 0;
+static uint64_t    g_vc_last_poll_ms = 0;
+static std::string g_vc_cmd_action;
+static std::string g_vc_cmd_guild;
+static std::string g_vc_cmd_channel;
+
+static bool parse_guild_channels(const json &g, cached_guild &out) {
+    if (!g.is_object()) return false;
+    out.id = g.value("id", "");
+    const json *props = (g.contains("properties") && g["properties"].is_object()) ? &g["properties"] : &g;
+    out.name = props->value("name", "");
+    if (out.id.empty() || out.name.empty()) return false;
+
+    std::map<std::string, std::pair<std::string, int>> cats;
+    if (g.contains("channels") && g["channels"].is_array()) {
+        for (const auto &ch : g["channels"]) {
+            if (!ch.is_object()) continue;
+            if (ch.value("type", -1) == 4) {
+                std::string cid = ch.value("id", "");
+                if (!cid.empty()) cats[cid] = {ch.value("name", ""), ch.value("position", 0)};
+            }
+        }
+        for (const auto &ch : g["channels"]) {
+            if (!ch.is_object()) continue;
+            int ty = ch.value("type", -1);
+            if (ty != 2 && ty != 13) continue; /* GUILD_VOICE or GUILD_STAGE_VOICE */
+            cached_vc vc;
+            vc.id = ch.value("id", "");
+            vc.name = ch.value("name", "");
+            vc.pos = ch.value("position", 0);
+            vc.cat_pos = -1; /* uncategorized first, matching Discord */
+            if (ch.contains("parent_id") && ch["parent_id"].is_string()) {
+                auto it = cats.find(ch["parent_id"].get<std::string>());
+                if (it != cats.end()) {
+                    vc.cat_name = it->second.first;
+                    vc.cat_pos = it->second.second;
+                }
+            }
+            if (!vc.id.empty() && !vc.name.empty()) out.channels.push_back(std::move(vc));
+        }
+    }
+    if (out.channels.empty()) return false;
+    std::sort(out.channels.begin(), out.channels.end(), [](const cached_vc &a, const cached_vc &b) {
+        if (a.cat_pos != b.cat_pos) return a.cat_pos < b.cat_pos;
+        if (a.pos != b.pos) return a.pos < b.pos;
+        return a.id < b.id;
+    });
+    return true;
+}
+
+static void cache_guilds_from_ready(const json &d) {
+    if (!d.contains("guilds") || !d["guilds"].is_array()) return;
+    std::vector<cached_guild> list;
+    for (const auto &g : d["guilds"]) {
+        cached_guild cg;
+        if (parse_guild_channels(g, cg)) list.push_back(std::move(cg));
+    }
+    pthread_mutex_lock(&g_mtx);
+    g_guilds = std::move(list);
+    pthread_mutex_unlock(&g_mtx);
+}
+
+static void cache_single_guild(const json &g) {
+    cached_guild cg;
+    if (!parse_guild_channels(g, cg)) return;
+    pthread_mutex_lock(&g_mtx);
+    bool found = false;
+    for (auto &ex : g_guilds) {
+        if (ex.id == cg.id) { ex = std::move(cg); found = true; break; }
+    }
+    if (!found) g_guilds.push_back(std::move(cg));
+    pthread_mutex_unlock(&g_mtx);
+}
+
 /* Finds the user's own voice state in d.guilds[].voice_states (READY or
  * READY_SUPPLEMENTAL). Returns true and fills the IDs when found. */
 static bool find_self_voice(const json &d, const std::string &uid,
@@ -1288,6 +1378,7 @@ static void *main_gw_thread(void *arg) {
 
                             std::string found_gid, found_cid, found_vsid;
                             find_self_voice(d, uid, found_gid, found_cid, found_vsid);
+                            cache_guilds_from_ready(d);
 
                             pthread_mutex_lock(&g_mtx);
                             g_session_id = sid;
@@ -1333,6 +1424,8 @@ static void *main_gw_thread(void *arg) {
                             last_pres = 0;
                             backoff_ms = 1000;
                             slog("[gw] RESUMED\n");
+                        } else if (evt == "GUILD_CREATE") {
+                            cache_single_guild(d);
                         } else if (evt == "VOICE_STATE_UPDATE") {
                             std::string uid = d.value("user_id", "");
                             std::string vsid = d.value("session_id", "");
@@ -1460,9 +1553,17 @@ extern "C" int stream_gw_start(void) {
         return -1;
     }
     pthread_mutex_lock(&g_mtx);
+    memset(&g_st, 0, sizeof(g_st));
+    g_st.state = STREAM_STATE_IDLE;
     snprintf(g_st.username, sizeof(g_st.username), "%s", user.c_str());
+    g_session_id.clear();
+    g_voice_session_id.clear();
+    g_stream_key.clear();
+    g_want_stream = 0;
+    g_want_stop = 0;
     pthread_mutex_unlock(&g_mtx);
 
+    g_stream_stop.store(0);
     g_quit.store(0);
     if (pthread_create(&g_gw_thr, NULL, main_gw_thread, NULL) == 0) {
         g_gw_thr_started = 1;
@@ -1517,8 +1618,11 @@ extern "C" void stream_gw_request_stop(void) {
 }
 
 extern "C" void stream_gw_get_status(stream_status_t *out) {
+    uint64_t now = now_ms();
     pthread_mutex_lock(&g_mtx);
     *out = g_st;
+    out->vc_bridge_ready = (g_vc_last_poll_ms != 0 && now >= g_vc_last_poll_ms &&
+                            (now - g_vc_last_poll_ms) < 5000) ? 1 : 0;
     pthread_mutex_unlock(&g_mtx);
 }
 
@@ -1533,4 +1637,81 @@ extern "C" void stream_gw_set_daemon_bridge(int dd_pid, uint64_t dd_cave) {
     pthread_mutex_unlock(&g_mtx);
     slog("[bridge] daemon bridge %s (pid=%d cave=%#lx)\n",
          (dd_pid > 0 && dd_cave) ? "ARMED" : "CLEARED", dd_pid, (unsigned long)dd_cave);
+}
+
+extern "C" int stream_gw_get_channels_json(char *out, size_t cap) {
+    if (!out || cap < 16) return -1;
+    json j = {{"guilds", json::array()}};
+    pthread_mutex_lock(&g_mtx);
+    for (const auto &g : g_guilds) {
+        json jg = {{"id", g.id}, {"name", g.name}, {"channels", json::array()}};
+        for (const auto &c : g.channels) {
+            jg["channels"].push_back({{"id", c.id}, {"name", c.name}, {"cat", c.cat_name}});
+        }
+        j["guilds"].push_back(std::move(jg));
+    }
+    pthread_mutex_unlock(&g_mtx);
+    std::string s = j.dump();
+    if (s.size() >= cap) return -1;
+    memcpy(out, s.c_str(), s.size() + 1);
+    return (int)s.size();
+}
+
+extern "C" uint32_t stream_gw_request_vc_join(const char *guild_id, const char *channel_id) {
+    if (!channel_id || !channel_id[0]) return 0;
+    pthread_mutex_lock(&g_mtx);
+    g_vc_cmd_seq++;
+    g_vc_cmd_action = "join";
+    g_vc_cmd_guild = guild_id ? guild_id : "";
+    g_vc_cmd_channel = channel_id;
+    uint32_t seq = g_vc_cmd_seq;
+    pthread_mutex_unlock(&g_mtx);
+    slog("[vc] web join queued seq=%u guild=%s chan=%s\n", seq, guild_id ? guild_id : "", channel_id);
+    return seq;
+}
+
+extern "C" uint32_t stream_gw_request_vc_leave(void) {
+    pthread_mutex_lock(&g_mtx);
+    g_vc_cmd_seq++;
+    g_vc_cmd_action = "leave";
+    g_vc_cmd_guild.clear();
+    g_vc_cmd_channel.clear();
+    uint32_t seq = g_vc_cmd_seq;
+    pthread_mutex_unlock(&g_mtx);
+    slog("[vc] web leave queued seq=%u\n", seq);
+    return seq;
+}
+
+extern "C" int stream_gw_get_vc_cmd_json(char *out, size_t cap) {
+    if (!out || cap < 16) return -1;
+    uint64_t now = now_ms();
+    pthread_mutex_lock(&g_mtx);
+    g_vc_last_poll_ms = now;
+    json j = {
+        {"seq", g_vc_cmd_seq},
+        {"action", g_vc_cmd_action},
+        {"guild_id", g_vc_cmd_guild},
+        {"channel_id", g_vc_cmd_channel}
+    };
+    pthread_mutex_unlock(&g_mtx);
+    std::string s = j.dump();
+    if (s.size() >= cap) return -1;
+    memcpy(out, s.c_str(), s.size() + 1);
+    return (int)s.size();
+}
+
+extern "C" void stream_gw_ack_vc_cmd(uint32_t seq, int ok, const char *err) {
+    pthread_mutex_lock(&g_mtx);
+    if (seq == g_vc_cmd_seq) {
+        g_vc_cmd_action.clear();
+        g_vc_cmd_guild.clear();
+        g_vc_cmd_channel.clear();
+    }
+    if (ok) {
+        g_st.last_error[0] = '\0';
+    } else if (err && err[0]) {
+        snprintf(g_st.last_error, sizeof(g_st.last_error), "Voice action failed: %s", err);
+    }
+    pthread_mutex_unlock(&g_mtx);
+    slog("[vc] ShellUI ack seq=%u ok=%d%s%s\n", seq, ok, (err && err[0]) ? " err=" : "", (err && err[0]) ? err : "");
 }

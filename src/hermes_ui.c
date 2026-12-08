@@ -22,7 +22,7 @@
 #define CTX_DYN_HASH    0x0f8u
 #define CTX_SKIP_COUNT  0x110u
 #define CTX_PATCH_VER   0x114u   /* hermes_ctx.pad0: hbc_patch version that built ac_dst */
-#define HBC_PATCH_VER   2u       /* bump whenever hbc_patch_voice_chat() output changes */
+#define HBC_PATCH_VER   3u       /* bump whenever hbc_patch_voice_chat() output changes */
 #define CTX_SKIP_HASHES 0x118u
 
 static uintptr_t g_cave_addr = 0;
@@ -97,6 +97,7 @@ static const char PRELUDE_AC[] =
 "    var RN=null;try{RN=req(0);}catch(e){}"
 "    if(!RN||!RN.MenuListItemPS){var c=req.c||{};for(var k in c){var m=c[k]&&c[k].exports;if(m&&m.MenuListItemPS){RN=m;break;}}}"
 "    if(!RN||!RN.MenuListItemPS)return;"
+"    if(RN.NativeModules)globalThis.__dngNM=RN.NativeModules;"
 "    var MLI=RN.MenuListItemPS,Picker=RN.Picker,PopupCTA=UI.PopupCTA;"
 "    var Q=['720p30','720p60','1080p30','1080p60'],API='http://127.0.0.1:8099/api/';"
 "    function useStatus(){"
@@ -140,6 +141,40 @@ static const char PRELUDE_AC[] =
 "    b.splice(i,0,{Component:globalThis.__dngGoLive,key:'dng-go-live'});"
 "  }catch(e){}"
 "};"
+"(function(){"
+"  if(globalThis.__dngVcPoll)return;globalThis.__dngVcPoll=1;"
+"  var API='http://127.0.0.1:8099/api/',lastSeq=0,busy=false,modId=null,rid=1;"
+"  function findNM(){"
+"    if(globalThis.__dngNM)return globalThis.__dngNM;"
+"    var b=globalThis.base_dll,c=b&&b.c;"
+"    if(c){for(var k in c){var m=c[k]&&c[k].exports;if(m&&m.NativeModules&&m.NativeModules.VshNMDiscordAccessor){globalThis.__dngNM=m.NativeModules;return m.NativeModules;}}}"
+"    return globalThis.nativeModuleProxy||null;"
+"  }"
+"  function getUid(NM){"
+"    if(NM&&NM.VshNMUserModule&&NM.VshNMUserModule.GetForegroundUserId)return NM.VshNMUserModule.GetForegroundUserId().then(function(r){return (typeof r==='number')?r:(r&&typeof r.userId==='number'?r.userId:-1);},function(){return -1;});"
+"    return Promise.resolve(-1);"
+"  }"
+"  function ack(seq,ok,err){fetch(API+'vc_cmd/ack?seq='+seq+'&ok='+(ok?1:0)+(err?'&err='+encodeURIComponent(String(err)):''),{method:'POST'}).catch(function(){});}"
+"  setInterval(function(){"
+"    if(busy)return;"
+"    var NM=findNM();"
+"    if(!NM)return;"
+"    fetch(API+'vc_cmd').then(function(r){return r.json();}).then(function(c){"
+"      if(!c||!c.action||c.seq<=lastSeq||busy)return;"
+"      if(c.action==='join'&&NM.VshNMDiscordAccessor){"
+"        busy=true;lastSeq=c.seq;"
+"        var DA=NM.VshNMDiscordAccessor;"
+"        var p=(modId!==null)?Promise.resolve(modId):getUid(NM).then(function(u){return DA.InitializeModule({userId:u});}).then(function(m){modId=m;return m;});"
+"        p.then(function(m){return DA.JoinVoiceChat({moduleId:m,requestId:++rid},{guildId:c.guild_id||'',channelId:c.channel_id,entryPoint:'ps5:join-discord:action-card-host-app:server-info'});})"
+"         .then(function(){busy=false;ack(c.seq,1,'');},function(e){busy=false;modId=null;ack(c.seq,0,(e&&(e.code||e.message))||e);});"
+"      }else if(c.action==='leave'&&NM.VshNMVoiceChat){"
+"        busy=true;lastSeq=c.seq;"
+"        getUid(NM).then(function(u){return NM.VshNMVoiceChat.requestAction({type:'leaveDiscordParty',data:{userId:u}});})"
+"         .then(function(){busy=false;ack(c.seq,1,'');},function(e){busy=false;ack(c.seq,0,(e&&(e.code||e.message))||e);});"
+"      }"
+"    }).catch(function(){});"
+"  },1500);"
+"})();"
 "})();";
 
 static inline void put64(uint8_t *p, uint64_t v) { memcpy(p, &v, 8); }
@@ -261,6 +296,30 @@ int hermes_ui_install(pid_t shell_pid, uintptr_t gadget,
                  (unsigned long)g_cave_addr);
         }
         free(live);
+        /* Also refresh PRELUDE_AC at cave+0x1000 (and its length at cave+0x98) if changed. */
+        {
+            const size_t pre_off = 0x1000u;
+            const size_t pre_len = sizeof(PRELUDE_AC) - 1;
+            if (pre_off + pre_len + 1 <= 0x4000u) {
+                uint64_t cur_len = 0;
+                char *cur_pre = malloc(pre_len + 1);
+                int diff = 1;
+                if (cur_pre && r_read(shell_pid, g_cave_addr + 0x98, &cur_len, 8) == 0 &&
+                    cur_len == (uint64_t)pre_len &&
+                    r_read(shell_pid, g_cave_addr + pre_off, cur_pre, pre_len) == 0 &&
+                    memcmp(cur_pre, PRELUDE_AC, pre_len) == 0) {
+                    diff = 0;
+                }
+                free(cur_pre);
+                if (diff) {
+                    uint64_t nlen = (uint64_t)pre_len;
+                    int ok = (r_write(shell_pid, g_cave_addr + pre_off, PRELUDE_AC, pre_len + 1) == 0 &&
+                              r_write(shell_pid, g_cave_addr + 0x98, &nlen, 8) == 0);
+                    slog("[hermes_ui] %s PRELUDE_AC (%zu B) at %#lx\n",
+                         ok ? "refreshed" : "FAILED to refresh", pre_len, (unsigned long)(g_cave_addr + pre_off));
+                }
+            }
+        }
         /* ac_dst is never rewritten while it holds a built bundle: Hermes runtimes
          * execute straight from it. A bundle built by an older patcher goes into a
          * fresh buffer instead (the old one stays mapped for runtimes still using it). */
@@ -295,8 +354,9 @@ int hermes_ui_install(pid_t shell_pid, uintptr_t gadget,
     }
     prefault_ac_dst(shell_pid, r_write, ac_dst);
 
-    /* Pack cave + JS prelude into one RWX cave (0x2000 bytes) */
-    const size_t cave_sz = 0x2000u;
+    /* Pack cave + JS prelude into one RWX cave (0x4000 bytes = 1 PS5 page) */
+    const size_t cave_sz = 0x4000u;
+    _Static_assert(0x1000u + sizeof(PRELUDE_AC) <= 0x4000u, "PRELUDE_AC exceeds 16KB hermes cave");
     uintptr_t cave = r_mmap(shell_pid, gadget, cave_sz);
     if (!cave) return -1;
 
@@ -430,18 +490,19 @@ void hermes_ui_poll(pid_t shell_pid, fn_remote_read_t r_read, fn_remote_write_t 
                             slog("[hermes_ui] DYNAMICALLY PATCHED NPXS40036 (hash=%s, src=%u, %s)\n",
                                  hstr, flen, msg);
                         } else {
-                            slog("[hermes_ui] FAIL write patched HBC to ac_dst (hash=%s)\n", hstr);
+                            reply = 4; /* prelude-only fallback */
+                            slog("[hermes_ui] FAIL write patched HBC to ac_dst (hash=%s) — injecting prelude only\n", hstr);
                         }
                     } else if (rc == 1) {
-                        add_skip_hash(shell_pid, r_read, r_write, shash);
-                        slog("[hermes_ui] WARN: patched NPXS40036 is %zu bytes, over the %u KiB buffer (hash=%s, src=%u)\n",
+                        reply = 4; /* prelude-only fallback */
+                        slog("[hermes_ui] WARN: patched NPXS40036 is %zu bytes, over the %u KiB buffer (hash=%s, src=%u) — injecting prelude only\n",
                              patched_len, AC_DST_CAP / 1024u, hstr, flen);
                     } else if (rc == 0) {
                         add_skip_hash(shell_pid, r_read, r_write, shash);
                         slog("[hermes_ui] skipped non-AC HBC (hash=%s, len=%u)\n", hstr, flen);
                     } else {
-                        add_skip_hash(shell_pid, r_read, r_write, shash);
-                        slog("[hermes_ui] WARN: NPXS40036 dynamic patch failed (hash=%s, len=%u): %s\n",
+                        reply = 4; /* prelude-only fallback */
+                        slog("[hermes_ui] WARN: NPXS40036 dynamic patch failed (hash=%s, len=%u): %s — injecting prelude only\n",
                              hstr, flen, msg);
                     }
                     free(patched);

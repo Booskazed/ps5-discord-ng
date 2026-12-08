@@ -93,6 +93,7 @@ static const char SETUP_HTML[] =
 "document.getElementById('qrbox').style.display='none';document.getElementById('openapp').style.display='none';"
 "document.getElementById('capbox').style.display='none';"
 "await fetch('/api/qr/start',{method:'POST'});}"
+"function waitPanel(){setTimeout(async()=>{try{const r=await fetch('/api/status');if(r.ok){location.reload();return;}}catch(e){}waitPanel();},1000);}"
 "async function poll(){try{const r=await fetch('/api/qr/status');if(r.status===404){location.reload();return;}const d=await r.json();"
 "const st=document.getElementById('status');"
 "if(d.state!==7)document.getElementById('capbox').style.display='none';"
@@ -106,13 +107,13 @@ static const char SETUP_HTML[] =
 "document.getElementById('qrbox').style.display='inline-block';"
 "const a=document.getElementById('openapp');a.href=d.qr_url;a.style.display='inline-block';}}"
 "else if(d.state===3){st.textContent='Scanned as '+d.username+' — tap Log In on your phone!';}"
-"else if(d.state===4){st.style.color='#23a559';st.textContent='Signed in! Sign out and back in on your PS5 once to show the Voice Chat panel Go Live button.';return;}"
+"else if(d.state===4){st.style.color='#23a559';st.textContent='Signed in! Opening Go Live panel...';waitPanel();return;}"
 "else if(d.state===5){st.style.color='#f23f43';st.textContent='Error: '+d.error;}"
 "else if(d.state===6){st.textContent='Cancelled on phone — click Refresh QR.';}"
 "}catch(e){} setTimeout(poll,1000);}"
 "async function saveManual(){const t=document.getElementById('tok').value.trim();if(!t||!document.getElementById('ack').checked)return;"
 "const r=await fetch('/api/manual',{method:'POST',body:t});"
-"if(r.ok){const st=document.getElementById('status');st.style.color='#23a559';st.textContent='Saved! Sign out and back in on your PS5 once to show the Voice Chat panel Go Live button.';}}"
+"if(r.ok){const st=document.getElementById('status');st.style.color='#23a559';st.textContent='Saved! Opening Go Live panel...';waitPanel();}}"
 "poll();"
 "</script></body></html>";
 

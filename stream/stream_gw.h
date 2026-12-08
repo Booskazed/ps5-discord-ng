@@ -1,6 +1,7 @@
 #ifndef STREAM_GW_H
 #define STREAM_GW_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 typedef enum {
@@ -39,6 +40,7 @@ typedef struct stream_status {
     uint64_t audio_bytes;
     uint32_t live_video_kbps;
     uint32_t live_fps;
+    int vc_bridge_ready;
 } stream_status_t;
 
 /* Start the main Discord Gateway background thread (loads token from vault.bin). */
@@ -60,5 +62,15 @@ void stream_gw_get_status(stream_status_t *out);
  * simultaneous PS5 Game Base voice + Go Live streaming.
  */
 void stream_gw_set_daemon_bridge(int dd_pid, uint64_t dd_cave);
+
+/* Cached guild/category/voice channel list (sorted in Discord category+position order).
+ * Returns bytes written to out (excluding NUL), or -1 on error. */
+int stream_gw_get_channels_json(char *out, size_t cap);
+
+/* Queue a native PS5 Discord voice channel join/leave (polled by ShellUI Hermes hook). */
+uint32_t stream_gw_request_vc_join(const char *guild_id, const char *channel_id);
+uint32_t stream_gw_request_vc_leave(void);
+int stream_gw_get_vc_cmd_json(char *out, size_t cap);
+void stream_gw_ack_vc_cmd(uint32_t seq, int ok, const char *err);
 
 #endif

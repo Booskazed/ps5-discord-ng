@@ -164,6 +164,14 @@ void *hook_eval_js(void *sret, void *rt, const void *buf_holder, const void *url
                             g_ctx.cnt_swapped_ac++;
                             return orig(sret, rt, (const void *)&g_ctx.ac_sh, url);
                         }
+                        if (st == 4) {
+                            /* Prelude-only fallback: NPXS40036 patch failed/oversized,
+                             * still inject PRELUDE_AC so web-panel VC join/leave works. */
+                            uint8_t tmp_sret[32];
+                            orig(tmp_sret, rt, (const void *)&g_ctx.pre_ac_sh, (const void *)g_ctx.url_str);
+                            g_ctx.cnt_swapped_ac++;
+                            return orig(sret, rt, buf_holder, url);
+                        }
                     }
                 }
             }

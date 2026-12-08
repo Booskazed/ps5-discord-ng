@@ -62,6 +62,16 @@ static const char INDEX_HTML[] =
 "<div class='stat'><div class='k'>Frames / Keyframes</div><div class='v' id='frames'>0 / 0</div></div>"
 "<div class='stat'><div class='k'>Audio Packets</div><div class='v' id='audio'>0</div></div>"
 "</div>"
+"<div style='margin:14px 0;padding:12px;background:#1e1f22;border-radius:8px'>"
+"<div style='font-size:11px;color:#949ba4;text-transform:uppercase;margin-bottom:8px'>Join Voice Channel</div>"
+"<select id='guildSel' onchange='fillChannels()'><option value=''>Loading servers...</option></select>"
+"<select id='chanSel'><option value=''>Select a server first</option></select>"
+"<div class='btns'>"
+"<button id='btnJoin' class='b-go' onclick='joinVC()' disabled>Join Voice</button>"
+"<button id='btnLeave' class='b-out' onclick='leaveVC()' style='flex:none' disabled>Leave</button>"
+"</div>"
+"<div id='vcHint' style='display:none;margin-top:8px;font-size:12px;color:#f0b232'>Sign out and back in of your PS5 user, then press the PS button once to enable Join/Leave here.</div>"
+"</div>"
 "<select id='preset'>"
 "<option value='1280x720x30x5000000' selected>720p 30 fps (5 Mbps — Recommended)</option>"
 "<option value='1280x720x60x8000000'>720p 60 fps (8 Mbps)</option>"
@@ -82,27 +92,54 @@ static const char INDEX_HTML[] =
 "</div>"
 "</div><script>"
 "async function signOut(){"
-"if(!confirm('Sign out of Discord on this PS5?\\n\\nDiscord NG will close. Send the payload again to sign in.'))return;"
+"if(!confirm('Sign out of Discord on this PS5?\\n\\nYou will be returned to the sign-in page.'))return;"
 "let d={ok:false,message:'Could not reach the PS5.'};"
 "try{const r=await fetch('/api/logout',{method:'POST',headers:{'X-DNG-Action':'logout'}});d=await r.json();}catch(e){}"
 "if(!d.ok){alert(d.message||'Sign-out failed.');return;}"
 "clearInterval(timer);const c=document.querySelector('.card');"
-"c.innerHTML=\"<h1>Signed out</h1><div class='sub' id='msg'></div>\";document.getElementById('msg').textContent=d.message;}"
+"c.innerHTML=\"<h1>Signed out</h1><div class='sub' id='msg'></div>\";document.getElementById('msg').textContent=d.message;"
+"(function waitSetup(){setTimeout(async()=>{try{const r=await fetch('/api/qr/status');if(r.ok){location.reload();return;}}catch(e){}waitSetup();},1000);})();}"
 "async function refresh(){"
 "try{const r=await fetch('/api/status');const s=await r.json();"
 "const p=document.getElementById('pill');const st=(s.state==='live'&&s.paused)?'paused':s.state;p.textContent=st.toUpperCase();p.className='pill p-'+st;"
 "document.getElementById('user').textContent=s.gw_connected?(s.username+' ('+s.user_id+')'):'Connecting...';"
-"document.getElementById('voice').textContent=s.in_voice?('Connected ('+s.channel_id+')'):'Not in a voice channel';"
+"if(s.gw_connected&&!chLoaded)loadChannels();"
+"let vname=s.channel_id;for(const g of guilds){const ch=g.channels.find(c=>c.id===s.channel_id);if(ch){vname=g.name+' / '+ch.name;break;}}"
+"document.getElementById('voice').textContent=s.in_voice?vname:'Not in a voice channel';"
 "document.getElementById('dave').textContent=s.dave_version>0?('ACTIVE (v'+s.dave_version+')'):(s.state==='live'?'Passthrough':'-');"
 "document.getElementById('viewers').textContent=s.viewer_count;"
 "document.getElementById('fps').textContent=s.live_fps+' fps';"
 "document.getElementById('kbps').textContent=s.live_video_kbps+' kbps';"
 "document.getElementById('frames').textContent=s.video_frames+' / '+s.video_keyframes;"
 "document.getElementById('audio').textContent=s.audio_packets;"
+"vcReady=!!s.vc_bridge_ready;"
+"document.getElementById('vcHint').style.display=vcReady?'none':'block';"
+"document.getElementById('btnJoin').disabled=(!vcReady||!document.getElementById('chanSel').value);"
+"document.getElementById('btnLeave').disabled=(!vcReady||!s.in_voice);"
 "document.getElementById('btnGo').disabled=(!s.in_voice || s.state==='live' || s.state==='connecting');"
 "document.getElementById('btnStop').disabled=(s.state!=='live' && s.state!=='connecting');"
 "const e=document.getElementById('err');if(s.last_error){e.textContent=s.last_error;e.style.display='block';}else{e.style.display='none';}"
 "}catch(x){}}"
+"let guilds=[],chLoaded=false,vcReady=false;"
+"async function loadChannels(){"
+"try{const r=await fetch('/api/channels');if(!r.ok)return;const d=await r.json();guilds=d.guilds||[];"
+"const gs=document.getElementById('guildSel');const cur=gs.value;gs.innerHTML='';"
+"if(!guilds.length){gs.innerHTML=\"<option value=''>No voice servers found</option>\";return;}"
+"for(const g of guilds){const o=document.createElement('option');o.value=g.id;o.textContent=g.name;gs.appendChild(o);}"
+"if(cur&&guilds.some(g=>g.id===cur))gs.value=cur;chLoaded=true;fillChannels();}catch(e){}}"
+"function fillChannels(){"
+"const gid=document.getElementById('guildSel').value;const cs=document.getElementById('chanSel');cs.innerHTML='';"
+"const g=guilds.find(x=>x.id===gid);if(!g||!g.channels.length){document.getElementById('btnJoin').disabled=true;return;}"
+"let curCat=null,grp=null;"
+"for(const c of g.channels){"
+"if(c.cat){if(c.cat!==curCat){curCat=c.cat;grp=document.createElement('optgroup');grp.label=c.cat;cs.appendChild(grp);}}"
+"else{curCat=null;grp=null;}"
+"const o=document.createElement('option');o.value=c.id;o.textContent=c.name;(grp||cs).appendChild(o);}"
+"document.getElementById('btnJoin').disabled=(!vcReady||!g||!g.channels.length);}"
+"async function joinVC(){"
+"const g=document.getElementById('guildSel').value,c=document.getElementById('chanSel').value;if(!c)return;"
+"await fetch('/api/vc/join?guild='+encodeURIComponent(g)+'&channel='+encodeURIComponent(c),{method:'POST'});refresh();}"
+"async function leaveVC(){await fetch('/api/vc/leave',{method:'POST'});refresh();}"
 "async function startStream(){"
 "const [w,h,f,b]=document.getElementById('preset').value.split('x');"
 "await fetch('/api/start?w='+w+'&h='+h+'&fps='+f+'&bps='+b,{method:'POST'});refresh();}"
@@ -141,6 +178,27 @@ static uint32_t parse_qparam(const char *path, const char *key, uint32_t def) {
     char *end = NULL;
     uint32_t v = (uint32_t)strtoul(p, &end, 10);
     return (end != p) ? v : def;
+}
+
+static void parse_qstr(const char *path, const char *key, char *out, size_t cap) {
+    out[0] = '\0';
+    char pat[32];
+    snprintf(pat, sizeof(pat), "%s=", key);
+    const char *p = strstr(path, pat);
+    if (!p) return;
+    p += strlen(pat);
+    size_t n = 0;
+    while (*p && *p != '&' && *p != ' ' && n + 1 < cap) {
+        if (*p == '%' && p[1] && p[2]) {
+            char hx[3] = { p[1], p[2], 0 };
+            out[n++] = (char)strtoul(hx, NULL, 16);
+            p += 3;
+        } else {
+            out[n++] = (*p == '+') ? ' ' : *p;
+            p++;
+        }
+    }
+    out[n] = '\0';
 }
 
 static stream_http_logout_fn g_logout_fn;
@@ -207,7 +265,7 @@ static void handle_client(int cfd) {
             "\"dave_version\":%u,\"viewer_count\":%u,"
             "\"video_frames\":%llu,\"video_keyframes\":%llu,\"video_bytes\":%llu,"
             "\"audio_packets\":%llu,\"audio_bytes\":%llu,"
-            "\"live_video_kbps\":%u,\"live_fps\":%u}",
+            "\"live_video_kbps\":%u,\"live_fps\":%u,\"vc_bridge_ready\":%s}",
             DNG_VERSION_FULL, st.gw_connected ? "true" : "false", st.username, st.user_id,
             st.guild_id, st.channel_id, st.in_voice ? "true" : "false",
             st.game_title_id, st.game_title,
@@ -219,7 +277,7 @@ static void handle_client(int cfd) {
             (unsigned long long)st.video_bytes,
             (unsigned long long)st.audio_packets,
             (unsigned long long)st.audio_bytes,
-            st.live_video_kbps, st.live_fps);
+            st.live_video_kbps, st.live_fps, st.vc_bridge_ready ? "true" : "false");
         send_http(cfd, 200, "application/json", json_buf, (size_t)jlen);
     } else if (strncmp(path, "/api/toggle", 11) == 0) {
         stream_status_t st;
@@ -256,6 +314,41 @@ static void handle_client(int cfd) {
         send_http(cfd, 200, "application/json", resp, strlen(resp));
     } else if (strncmp(path, "/api/stop", 9) == 0) {
         stream_gw_request_stop();
+        send_http(cfd, 200, "application/json", "{\"ok\":true}", 11);
+    } else if (strcmp(path, "/api/channels") == 0) {
+        char *cbuf = (char *)malloc(262144);
+        if (cbuf) {
+            int clen = stream_gw_get_channels_json(cbuf, 262144);
+            if (clen >= 0) send_http(cfd, 200, "application/json", cbuf, (size_t)clen);
+            else send_http(cfd, 500, "application/json", "{\"guilds\":[]}", 13);
+            free(cbuf);
+        } else {
+            send_http(cfd, 500, "application/json", "{\"guilds\":[]}", 13);
+        }
+    } else if (strncmp(path, "/api/vc/join", 12) == 0) {
+        char gid[48], cid[48];
+        parse_qstr(path, "guild", gid, sizeof(gid));
+        parse_qstr(path, "channel", cid, sizeof(cid));
+        uint32_t seq = stream_gw_request_vc_join(gid, cid);
+        char resp[64];
+        int rlen = snprintf(resp, sizeof(resp), "{\"ok\":%s,\"seq\":%u}", seq ? "true" : "false", seq);
+        send_http(cfd, seq ? 200 : 400, "application/json", resp, (size_t)rlen);
+    } else if (strncmp(path, "/api/vc/leave", 13) == 0) {
+        uint32_t seq = stream_gw_request_vc_leave();
+        char resp[64];
+        int rlen = snprintf(resp, sizeof(resp), "{\"ok\":true,\"seq\":%u}", seq);
+        send_http(cfd, 200, "application/json", resp, (size_t)rlen);
+    } else if (strcmp(path, "/api/vc_cmd") == 0) {
+        char jbuf[256];
+        int jlen = stream_gw_get_vc_cmd_json(jbuf, sizeof(jbuf));
+        if (jlen >= 0) send_http(cfd, 200, "application/json", jbuf, (size_t)jlen);
+        else send_http(cfd, 200, "application/json", "{\"seq\":0,\"action\":\"\"}", 21);
+    } else if (strncmp(path, "/api/vc_cmd/ack", 15) == 0) {
+        uint32_t seq = parse_qparam(path, "seq", 0);
+        int ok = (int)parse_qparam(path, "ok", 1);
+        char err[96];
+        parse_qstr(path, "err", err, sizeof(err));
+        stream_gw_ack_vc_cmd(seq, ok, err);
         send_http(cfd, 200, "application/json", "{\"ok\":true}", 11);
     } else if (strcmp(method, "POST") == 0 && strcmp(path, "/api/logout") == 0) {
         /* The custom header makes browsers preflight cross-site requests, which this

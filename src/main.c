@@ -56,10 +56,13 @@
 #include "version.h"
 
 static volatile int g_stream_http_stop = 0;
+static volatile int g_http_running = 0;
 
 static void *go_live_http_thread(void *arg) {
     (void)arg;
+    g_http_running = 1;
     stream_http_run(SETUP_HTTP_PORT, &g_stream_http_stop);
+    g_http_running = 0;
     return NULL;
 }
 
@@ -967,14 +970,14 @@ static int web_logout(char *msg, size_t cap) {
     unlink(REAUTH_PATH);
 
     if (!have || revoked)
-        snprintf(msg, cap, "Signed out. Discord NG is closing. Send the payload again to sign in.");
+        snprintf(msg, cap, "Signed out. Returning to the sign-in page...");
     else if (own_session)
         snprintf(msg, cap, "Signed out on this PS5, but Discord could not be reached to end the session. "
-                           "Remove it under Discord Settings > Devices. Send the payload again to sign in.");
+                           "Remove it under Discord Settings > Devices. Returning to the sign-in page...");
     else
         snprintf(msg, cap, "Signed out on this PS5. Your token came from another device, which stays signed in. "
-                           "Send the payload again to sign in.");
-    dng_notify("Discord NG: signed out. Send the payload again to sign in.");
+                           "Returning to the sign-in page...");
+    dng_notify("Discord NG: signed out. Open the web page to sign in again.");
     g_signed_out = 1;
     return 0;
 }
@@ -1333,7 +1336,54 @@ int main(void) {
         if (++proc_tick >= 40u) {
             proc_tick = 0;
             if (stop_requested()) shutdown_and_exit("stop requested by a newer copy");
-            if (g_signed_out) shutdown_and_exit("signed out from the web panel");
+            if (g_signed_out) {
+                g_signed_out = 0;
+                dlog("signed out from the web panel — switching back to setup page\n");
+                g_stream_http_stop = 1;
+                for (int w = 0; w < 40 && g_http_running; w++) usleep(100000);
+
+                struct vault_creds rc;
+                vault_zero(&rc);
+                if (setup_http_run(&rc) != 0) {
+                    shutdown_and_exit("re-sign-in setup failed");
+                }
+                dlog("re-sign-in complete (raw_mode=%u)\n", rc.raw_mode);
+
+                char rtok[256] = {0}, rtype[32] = {0};
+                uint32_t rraw = rc.raw_mode;
+                snprintf(rtok, sizeof(rtok), "%s", rc.token);
+                log_redact_secret(rtok);
+                if (strcmp(rc.username, "manual") && strcmp(rc.username, "migrated"))
+                    log_redact_secret(rc.username);
+                if (!rraw) snprintf(rtype, sizeof(rtype), "Bearer");
+                vault_zero(&rc);
+
+                pid_t cur_sh = find_pid("SceShellUI");
+                pid_t cur_pd = find_pid("ScePartyDaemon");
+                if (cur_sh > 0) {
+                    shell_pid = cur_sh;
+                    install_shellui(shell_pid, fw, rtok, rtype, rraw, &da_base, &mono_base, &sh_cave);
+                }
+                if (cur_pd > 0) {
+                    party_pid = cur_pd;
+                    install_party(party_pid, fw, rtok, rtype, &pd_base, &pd_cave);
+                }
+                memset(rtok, 0, sizeof(rtok));
+                write_state_file(shell_pid, party_pid, da_base, mono_base, sh_cave, pd_base, pd_cave);
+                last_ident_seq = 0;
+
+                g_stream_http_stop = 0;
+                if (stream_gw_start() == 0) {
+                    pthread_t http_thr;
+                    if (pthread_create(&http_thr, NULL, go_live_http_thread, NULL) == 0) {
+                        pthread_detach(http_thr);
+                        dlog("Go Live engine + UI restarted on :%d\n", SETUP_HTTP_PORT);
+                    }
+                } else {
+                    dlog("WARN: Go Live gateway failed to restart after re-sign-in\n");
+                }
+                continue;
+            }
             pid_t np = find_pid("SceShellUI");
             if (np > 0 && np != shell_pid) {
                 time_t now = time(NULL);
