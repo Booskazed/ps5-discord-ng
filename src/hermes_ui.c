@@ -653,25 +653,30 @@ int hermes_ui_install(pid_t shell_pid, uintptr_t gadget,
             }
         }
 
-        /* Rebuild ac_dst or ov_dst into a fresh buffer if patcher version bumped. */
-        uint64_t built = 0;
-        uint32_t ver = 0;
-        r_read(shell_pid, g_cave_addr + CTX_DYN_BUILT, &built, 8);
-        r_read(shell_pid, g_cave_addr + CTX_PATCH_VER, &ver, 4);
-        if (built == 1 && ver != HBC_PATCH_VER) {
+        /* On every re-hook, map FRESH ac_dst/ov_dst buffers instead of reusing
+         * the ones a prior (now-killed) instance allocated in SceShellUI. An
+         * inherited buffer can have non-resident or reclaimed pages, so a later
+         * write of the rebuilt NPXS40036 fails part-way -- the symptom is
+         * "FAIL write patched HBC to ac_dst -- injecting prelude only" and no
+         * Go Live button. A fresh mmap + full prefault is always writable; we
+         * reset the built flag so the next poll rebuilds the patched bundle
+         * into it. This supersedes the old patcher-version check (a fresh
+         * buffer is always rebuilt with the current patcher anyway). The old
+         * buffer is left to SceShellUI and reclaimed on reboot; this path runs
+         * only when ps5-discord-ng.elf is re-run, so the leak is bounded. */
+        {
             uintptr_t nd = r_mmap(shell_pid, gadget, AC_DST_CAP);
             if (nd && prefault_dst(shell_pid, r_write, nd, AC_DST_CAP, "ac_dst") == 0) {
                 uint64_t zero = 0, ndst = (uint64_t)nd;
                 r_write(shell_pid, g_cave_addr + CTX_DYN_BUILT, &zero, 8);
                 r_write(shell_pid, g_cave_addr + CTX_AC_DST_PTR, &ndst, 8);
                 g_ac_dst = nd;
+            } else {
+                slog("[hermes_ui] WARN: re-hook could not map a fresh ac_dst; keeping %#lx\n",
+                     (unsigned long)g_ac_dst);
             }
         }
-        uint64_t obuilt = 0;
-        uint32_t over = 0;
-        r_read(shell_pid, g_cave_addr + CTX_OV_BUILT, &obuilt, 8);
-        r_read(shell_pid, g_cave_addr + CTX_OV_PATCH_VER, &over, 4);
-        if (obuilt == 1 && over != OV_PATCH_VER) {
+        if (g_ov_dst) {
             uintptr_t nd = r_mmap(shell_pid, gadget, OV_DST_CAP);
             if (nd && prefault_dst(shell_pid, r_write, nd, OV_DST_CAP, "ov_dst") == 0) {
                 uint64_t zero = 0, ndst = (uint64_t)nd;
