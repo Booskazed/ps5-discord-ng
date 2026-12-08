@@ -30,6 +30,9 @@ void dng_ident_init(void);
 /* Chrome User-Agent matching the web super properties. */
 const char *dng_ident_user_agent(void);
 
+/* PS5 SceDiscordDaemon User-Agent for signed-in WebSocket and REST calls. */
+const char *dng_ident_console_user_agent(void);
+
 /* Extra REST headers ("Name: value\r\n" lines) for the web sign-in flow:
  * Accept, Accept-Language, X-Debug-Options, X-Discord-Locale and
  * X-Super-Properties. Callers add Origin and Referer for the page they act from. */

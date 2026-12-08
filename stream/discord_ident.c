@@ -137,6 +137,10 @@ static void console_init_once(void) {
              "User-Agent: " CONSOLE_UA "\r\nX-Super-Properties: %s\r\n", b64);
 }
 
+const char *dng_ident_console_user_agent(void) {
+    return CONSOLE_UA;
+}
+
 const char *dng_ident_console_rest_headers(void) {
     pthread_once(&g_console_once, console_init_once);
     return g_console;
