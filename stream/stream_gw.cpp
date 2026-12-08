@@ -908,6 +908,82 @@ static std::string g_vc_cmd_action;
 static std::string g_vc_cmd_guild;
 static std::string g_vc_cmd_channel;
 
+struct chat_toast {
+    std::string id;
+    std::string author;
+    std::string avatar;
+    std::string text;
+    int dm;
+    uint64_t ts_ms;
+};
+static std::vector<chat_toast> g_chat_toasts;
+
+static void push_chat_toast(const json &d) {
+    if (!d.is_object()) return;
+    std::string cid = d.value("channel_id", "");
+    int has_guild = (d.contains("guild_id") && d["guild_id"].is_string() &&
+                     !d["guild_id"].get<std::string>().empty()) ? 1 : 0;
+    int is_dm = !has_guild;
+
+    std::string author_id, author_name, avatar_url;
+    if (d.contains("author") && d["author"].is_object()) {
+        const auto &a = d["author"];
+        if (a.contains("id") && a["id"].is_string()) author_id = a["id"].get<std::string>();
+        if (a.contains("global_name") && a["global_name"].is_string() && !a["global_name"].get<std::string>().empty())
+            author_name = a["global_name"].get<std::string>();
+        else if (a.contains("username") && a["username"].is_string())
+            author_name = a["username"].get<std::string>();
+        if (a.contains("avatar") && a["avatar"].is_string() && !a["avatar"].get<std::string>().empty() && !author_id.empty()) {
+            avatar_url = "https://cdn.discordapp.com/avatars/" + author_id + "/" +
+                         a["avatar"].get<std::string>() + ".png?size=64";
+        }
+    }
+    if (d.contains("member") && d["member"].is_object()) {
+        const auto &m = d["member"];
+        if (m.contains("nick") && m["nick"].is_string() && !m["nick"].get<std::string>().empty())
+            author_name = m["nick"].get<std::string>();
+    }
+    if (author_name.empty()) author_name = "Discord";
+
+    std::string text = (d.contains("content") && d["content"].is_string()) ? d["content"].get<std::string>() : "";
+    if (text.empty()) {
+        if (d.contains("attachments") && d["attachments"].is_array() && !d["attachments"].empty())
+            text = "[Attachment]";
+        else if (d.contains("sticker_items") && d["sticker_items"].is_array() && !d["sticker_items"].empty())
+            text = "[Sticker]";
+        else if (d.contains("embeds") && d["embeds"].is_array() && !d["embeds"].empty())
+            text = "[Embed]";
+        else
+            return;
+    }
+    for (char &c : text) {
+        if (c == '\r' || c == '\n' || c == '\t') c = ' ';
+    }
+    if (text.size() > 110) {
+        size_t cut = 107;
+        while (cut > 0 && ((unsigned char)text[cut] & 0xC0) == 0x80) cut--;
+        text.resize(cut);
+        text += "...";
+    }
+
+    uint64_t now = now_ms();
+    pthread_mutex_lock(&g_mtx);
+    int is_self = (!author_id.empty() && g_st.user_id[0] && author_id == g_st.user_id);
+    int is_vc_chat = (!cid.empty() && g_st.in_voice && g_st.channel_id[0] && cid == g_st.channel_id);
+    if (!is_self && (is_dm || is_vc_chat)) {
+        chat_toast t;
+        t.id = d.value("id", "");
+        t.author = author_name;
+        t.avatar = avatar_url;
+        t.text = text;
+        t.dm = is_dm;
+        t.ts_ms = now;
+        g_chat_toasts.push_back(std::move(t));
+        while (g_chat_toasts.size() > 3) g_chat_toasts.erase(g_chat_toasts.begin());
+    }
+    pthread_mutex_unlock(&g_mtx);
+}
+
 static bool parse_guild_channels(const json &g, cached_guild &out) {
     if (!g.is_object()) return false;
     out.id = g.value("id", "");
@@ -1335,14 +1411,24 @@ static void *main_gw_thread(void *arg) {
                             };
                             ws_send_json(ws, res);
                         } else {
-                            /* Same IDENTIFY as the PS5's own ShellUI Discord client. */
+                            /* Web-consistent IDENTIFY matching the QR remote-auth session:
+                             * same Chrome/Windows super properties, no bot/OAuth2 "intents". */
                             json ident = {
                                 {"op", 2},
                                 {"d", {
                                     {"token", g_token},
-                                    {"intents", DNG_SHELLUI_INTENTS},
-                                    {"capabilities", DNG_SHELLUI_CAPABILITIES},
-                                    {"properties", json::parse(DNG_SHELLUI_PROPERTIES)}
+                                    {"capabilities", 30717},
+                                    {"properties", json::parse(dng_ident_web_properties())},
+                                    {"presence", {
+                                        {"status", "online"},
+                                        {"since", 0},
+                                        {"activities", json::array()},
+                                        {"afk", false}
+                                    }},
+                                    {"compress", false},
+                                    {"client_state", {
+                                        {"guild_versions", json::object()}
+                                    }}
                                 }}
                             };
                             ws_send_json(ws, ident);
@@ -1426,6 +1512,8 @@ static void *main_gw_thread(void *arg) {
                             slog("[gw] RESUMED\n");
                         } else if (evt == "GUILD_CREATE") {
                             cache_single_guild(d);
+                        } else if (evt == "MESSAGE_CREATE") {
+                            push_chat_toast(d);
                         } else if (evt == "VOICE_STATE_UPDATE") {
                             std::string uid = d.value("user_id", "");
                             std::string vsid = d.value("session_id", "");
@@ -1714,4 +1802,34 @@ extern "C" void stream_gw_ack_vc_cmd(uint32_t seq, int ok, const char *err) {
     }
     pthread_mutex_unlock(&g_mtx);
     slog("[vc] ShellUI ack seq=%u ok=%d%s%s\n", seq, ok, (err && err[0]) ? " err=" : "", (err && err[0]) ? err : "");
+}
+
+extern "C" int stream_gw_get_chat_toasts_json(char *out, size_t cap) {
+    if (!out || cap < 4) return -1;
+    uint64_t now = now_ms();
+    json arr = json::array();
+    pthread_mutex_lock(&g_mtx);
+    auto it = g_chat_toasts.begin();
+    while (it != g_chat_toasts.end()) {
+        if (now > it->ts_ms && (now - it->ts_ms) > 8000ULL) {
+            it = g_chat_toasts.erase(it);
+        } else {
+            arr.push_back({
+                {"id", it->id},
+                {"author", it->author},
+                {"avatar", it->avatar},
+                {"text", it->text},
+                {"dm", it->dm ? true : false}
+            });
+            ++it;
+        }
+    }
+    pthread_mutex_unlock(&g_mtx);
+    std::string s = arr.dump();
+    if (s.size() >= cap) {
+        if (cap >= 3) { out[0] = '['; out[1] = ']'; out[2] = '\0'; return 2; }
+        return -1;
+    }
+    memcpy(out, s.c_str(), s.size() + 1);
+    return (int)s.size();
 }

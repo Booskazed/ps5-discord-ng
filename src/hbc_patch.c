@@ -87,6 +87,7 @@ static const uint8_t STR_SZ[192] = {
 
 enum {
     OP_NEW_ARRAY              = 7,
+    OP_MOV                    = 8,
     OP_GET_ENVIRONMENT        = 41,
     OP_LOAD_FROM_ENVIRONMENT  = 46,
     OP_GET_GLOBAL_OBJECT      = 48,
@@ -97,14 +98,18 @@ enum {
     OP_GET_BY_VAL             = 71,
     OP_CALL1                  = 79,
     OP_CALL3                  = 82,
+    OP_RET                    = 90,
     OP_CREATE_CLOSURE         = 98,
     OP_CREATE_CLOSURE_LONG    = 99,
+    OP_LOAD_PARAM             = 106,
     OP_LOAD_CONST_UINT8       = 108,
     OP_LOAD_CONST_STRING      = 113,
     OP_LOAD_CONST_STRING_LONG = 114,
     OP_LOAD_CONST_UNDEFINED   = 116,
+    OP_LOAD_CONST_NULL        = 117,
     OP_SWITCH_IMM             = 131,
     OP_JMP_FALSE              = 144,
+    OP_JMP_FALSE_LONG         = 145,
 };
 
 static inline uint16_t r16(const uint8_t *p) {
@@ -790,6 +795,282 @@ int hbc_patch_voice_chat(const uint8_t *src, size_t src_len,
     return 1;
 }
 
+int hbc_patch_overlay(const uint8_t *src, size_t src_len,
+                      uint8_t **out_buf, size_t *out_len,
+                      char *err_buf, size_t err_cap) {
+    *out_buf = NULL;
+    *out_len = 0;
+
+    struct hbc_hdr H;
+    struct hbc_sect S;
+    if (parse_hbc_header(src, src_len, &H, &S) != 0) {
+        if (err_buf) snprintf(err_buf, err_cap, "not a valid HBC v89 file");
+        return -1;
+    }
+
+    int32_t s_dsl   = find_ascii_string_id(src, &H, &S, "discord-speaker-list");
+    int32_t s_wrap  = find_ascii_string_id(src, &H, &S, "ActiveSpeakersChannelWrapper");
+    int32_t s_set   = find_ascii_string_id(src, &H, &S, "useSpeakerIndicatorSettings");
+    int32_t s_cmctx = find_ascii_string_id(src, &H, &S, "ChannelMemberContext");
+    if (s_dsl < 0 || s_wrap < 0 || s_set < 0 || s_cmctx < 0) return 0; /* Not NPXS40297 */
+
+    int fid_cont = -1, fid_dsl = -1;
+    uint32_t cont_jmp_ip = 0, cont_jmp_sz = 0;
+
+    for (uint32_t fid = 0; fid < H.functionCount; fid++) {
+        struct hbc_fn f;
+        read_fn_hdr(src, &S, fid, &f);
+        if (f.size < 20 || f.offset + f.size > H.fileLength) continue;
+        const uint8_t *code = src + f.offset;
+        int has_dsl = 0, has_wrap = 0, has_set = 0, has_cmctx = 0;
+
+        uint32_t p = 0, data_start = f.size;
+        while (p < data_start) {
+            uint8_t op = code[p];
+            if (op >= 190 || OP_SIZE[op] == 0) break;
+            uint32_t sz = OP_SIZE[op];
+            if (p + sz > data_start) break;
+            if (op == OP_SWITCH_IMM) {
+                uint32_t tbl = align4(p + r32(code + p + 2));
+                if (tbl < data_start) data_start = tbl;
+            }
+            if (STR_SZ[op]) {
+                uint32_t sid = insn_str_id(code + p, op);
+                if (sid == (uint32_t)s_dsl)   has_dsl = 1;
+                if (sid == (uint32_t)s_wrap)  has_wrap = 1;
+                if (sid == (uint32_t)s_set)   has_set = 1;
+                if (sid == (uint32_t)s_cmctx) has_cmctx = 1;
+            }
+            p += sz;
+        }
+
+        if (has_wrap && has_set) {
+            /* Find `LoadConstNull rX; JmpFalse[Long] Lret, rY` jumping to `Ret rX` */
+            uint32_t q = 0;
+            while (q < data_start) {
+                uint8_t op = code[q];
+                if (op >= 190 || OP_SIZE[op] == 0) break;
+                uint32_t sz = OP_SIZE[op];
+                if (q + sz > data_start) break;
+                if (op == OP_LOAD_CONST_NULL && q + sz + 3 <= data_start) {
+                    uint8_t nr = code[q + 1];
+                    uint32_t jp = q + sz;
+                    uint8_t jop = code[jp];
+                    if (jop == OP_JMP_FALSE || jop == OP_JMP_FALSE_LONG) {
+                        int32_t rel = (jop == OP_JMP_FALSE) ? (int8_t)code[jp + 1] : (int32_t)r32(code + jp + 1);
+                        int64_t tgt = (int64_t)jp + rel;
+                        if (tgt >= 0 && (uint32_t)tgt + 2 <= data_start &&
+                            code[tgt] == OP_RET && code[tgt + 1] == nr) {
+                            if (fid_cont >= 0) {
+                                if (err_buf) snprintf(err_buf, err_cap, "ambiguous OverlayContainer (%d, %u)", fid_cont, fid);
+                                return -1;
+                            }
+                            fid_cont = (int)fid;
+                            cont_jmp_ip = jp;
+                            cont_jmp_sz = OP_SIZE[jop];
+                            break;
+                        }
+                    }
+                }
+                q += sz;
+            }
+        }
+
+        if (has_dsl && has_cmctx) {
+            if (fid_dsl >= 0) {
+                if (err_buf) snprintf(err_buf, err_cap, "ambiguous DiscordSpeakersList (%d, %u)", fid_dsl, fid);
+                return -1;
+            }
+            fid_dsl = (int)fid;
+        }
+    }
+
+    if (fid_cont < 0 || fid_dsl < 0) {
+        if (err_buf) snprintf(err_buf, err_cap, "overlay targets not found (cont=%d dsl=%d)", fid_cont, fid_dsl);
+        return -1;
+    }
+
+    /* Locate DiscordSpeakersList module factory (creates closure fid_dsl) */
+    int fid_mod = -1;
+    uint32_t mod_ip = 0;
+    uint8_t mod_env_reg = 0;
+    for (uint32_t fid = 0; fid < H.functionCount; fid++) {
+        struct hbc_fn f;
+        read_fn_hdr(src, &S, fid, &f);
+        if (f.size < 20 || f.offset + f.size > H.fileLength) continue;
+        const uint8_t *code = src + f.offset;
+        uint32_t p = 0, data_start = f.size;
+        while (p < data_start) {
+            uint8_t op = code[p];
+            if (op >= 190 || OP_SIZE[op] == 0) break;
+            uint32_t sz = OP_SIZE[op];
+            if (p + sz > data_start) break;
+            if (op == OP_SWITCH_IMM) {
+                uint32_t tbl = align4(p + r32(code + p + 2));
+                if (tbl < data_start) data_start = tbl;
+            }
+            if (op == OP_CREATE_CLOSURE || op == OP_CREATE_CLOSURE_LONG) {
+                uint32_t cfid = (op == OP_CREATE_CLOSURE) ? r16(code + p + 3) : r32(code + p + 3);
+                if (cfid == (uint32_t)fid_dsl) {
+                    if (fid_mod >= 0) {
+                        if (err_buf) snprintf(err_buf, err_cap, "ambiguous DSL factory (%d, %u)", fid_mod, fid);
+                        return -1;
+                    }
+                    fid_mod = (int)fid;
+                    mod_ip = p;
+                    mod_env_reg = code[p + 2];
+                }
+            }
+            p += sz;
+        }
+    }
+
+    if (fid_mod < 0) {
+        if (err_buf) snprintf(err_buf, err_cap, "DSL factory not found for F%d", fid_dsl);
+        return -1;
+    }
+
+    struct hbc_fn fn_cont, fn_mod, fn_dsl;
+    read_fn_hdr(src, &S, (uint32_t)fid_cont, &fn_cont);
+    read_fn_hdr(src, &S, (uint32_t)fid_mod,  &fn_mod);
+    read_fn_hdr(src, &S, (uint32_t)fid_dsl,  &fn_dsl);
+
+    const uint32_t grow = HOOK_SCRATCH_REGS + HOOK_CALL_AREA;
+    if (fn_cont.overflowed || fn_mod.overflowed || fn_dsl.overflowed ||
+        fn_mod.envSize == 0 || fn_mod.envSize > 250 ||
+        fn_mod.frameSize + grow > 0x7fu || fn_dsl.frameSize + grow > 0x7fu ||
+        (cont_jmp_sz != 3 && cont_jmp_sz != 6)) {
+        if (err_buf) snprintf(err_buf, err_cap, "unexpected overlay frame/env (mod=%u/%u dsl=%u)",
+                              fn_mod.frameSize, fn_mod.envSize, fn_dsl.frameSize);
+        return -1;
+    }
+    if (!check_no_jump_past(src + fn_mod.offset, fn_mod.size, mod_ip) ||
+        has_vararg_call(src + fn_mod.offset, fn_mod.size) ||
+        has_vararg_call(src + fn_dsl.offset, fn_dsl.size)) {
+        if (err_buf) snprintf(err_buf, err_cap, "jump/vararg check failed in overlay functions");
+        return -1;
+    }
+
+    uint32_t str_init_id = H.stringCount;
+    uint32_t str_ren_id  = H.stringCount + 1u;
+
+    /* Patch 1: ActiveSpeakerOverlayContainer — NOP out the !isEnabled early-return jump */
+    uint8_t *new_cont = (uint8_t *)malloc(fn_cont.size);
+    if (!new_cont) { if (err_buf) snprintf(err_buf, err_cap, "OOM"); return -1; }
+    memcpy(new_cont, src + fn_cont.offset, fn_cont.size);
+    for (uint32_t k = 0; k < cont_jmp_sz; k += 3) {
+        new_cont[cont_jmp_ip + k + 0] = OP_MOV;
+        new_cont[cont_jmp_ip + k + 1] = 0;
+        new_cont[cont_jmp_ip + k + 2] = 0;
+    }
+
+    /* Patch 2: DiscordSpeakersList module factory — call __dngOvInit(envSlots, require) */
+    uint8_t m_base = (uint8_t)fn_mod.frameSize;
+    uint8_t rGlob = m_base, rKey = m_base + 1, rFn = m_base + 2, rArr = m_base + 3, rTmp = m_base + 4;
+    uint8_t hook_mod[256 * 8 + 64];
+    size_t hm = 0;
+    hook_mod[hm++] = OP_NEW_ARRAY;
+    hook_mod[hm++] = rArr;
+    w16(hook_mod + hm, (uint16_t)fn_mod.envSize);
+    hm += 2;
+    for (uint32_t s = 0; s < fn_mod.envSize; s++) {
+        hook_mod[hm++] = OP_LOAD_FROM_ENVIRONMENT;
+        hook_mod[hm++] = rTmp;
+        hook_mod[hm++] = mod_env_reg;
+        hook_mod[hm++] = (uint8_t)s;
+        hook_mod[hm++] = OP_PUT_OWN_BY_INDEX;
+        hook_mod[hm++] = rArr;
+        hook_mod[hm++] = rTmp;
+        hook_mod[hm++] = (uint8_t)s;
+    }
+    hook_mod[hm++] = OP_GET_GLOBAL_OBJECT;
+    hook_mod[hm++] = rGlob;
+    hm += enc_load_const_str(hook_mod + hm, rKey, str_init_id);
+    hook_mod[hm++] = OP_GET_BY_VAL;
+    hook_mod[hm++] = rFn;
+    hook_mod[hm++] = rGlob;
+    hook_mod[hm++] = rKey;
+    /* Tail: LoadConstUndefined rGlob (2) + LoadParam rKey, 3 (3) + Call3 (6) = 11 B */
+    hook_mod[hm++] = OP_JMP_FALSE;
+    hook_mod[hm++] = 3 + 11;
+    hook_mod[hm++] = rFn;
+    hook_mod[hm++] = OP_LOAD_CONST_UNDEFINED;
+    hook_mod[hm++] = rGlob;
+    hook_mod[hm++] = OP_LOAD_PARAM;
+    hook_mod[hm++] = rKey;
+    hook_mod[hm++] = 3;
+    hook_mod[hm++] = OP_CALL3;
+    hook_mod[hm++] = rFn;
+    hook_mod[hm++] = rFn;
+    hook_mod[hm++] = rGlob;
+    hook_mod[hm++] = rArr;
+    hook_mod[hm++] = rKey;
+
+    /* Patch 3: DiscordSpeakersList ip=0 — if (globalThis.__dngOvRender) return __dngOvRender(); */
+    uint8_t d_base = (uint8_t)fn_dsl.frameSize;
+    uint8_t d0 = d_base, d1 = d_base + 1, d2 = d_base + 2;
+    uint8_t hook_dsl[64];
+    size_t hd = 0;
+    hook_dsl[hd++] = OP_GET_GLOBAL_OBJECT;
+    hook_dsl[hd++] = d0;
+    hd += enc_load_const_str(hook_dsl + hd, d1, str_ren_id);
+    hook_dsl[hd++] = OP_GET_BY_VAL;
+    hook_dsl[hd++] = d2;
+    hook_dsl[hd++] = d0;
+    hook_dsl[hd++] = d1;
+    /* Tail: LoadConstUndefined d0 (2) + Call1 d0, d2, d0 (4) + Ret d0 (2) = 8 B */
+    hook_dsl[hd++] = OP_JMP_FALSE;
+    hook_dsl[hd++] = 3 + 8;
+    hook_dsl[hd++] = d2;
+    hook_dsl[hd++] = OP_LOAD_CONST_UNDEFINED;
+    hook_dsl[hd++] = d0;
+    hook_dsl[hd++] = OP_CALL1;
+    hook_dsl[hd++] = d0;
+    hook_dsl[hd++] = d2;
+    hook_dsl[hd++] = d0;
+    hook_dsl[hd++] = OP_RET;
+    hook_dsl[hd++] = d0;
+
+    uint32_t new_mod_sz = fn_mod.size + (uint32_t)hm;
+    uint32_t new_dsl_sz = fn_dsl.size + (uint32_t)hd;
+    uint8_t *new_mod = (uint8_t *)malloc(new_mod_sz);
+    uint8_t *new_dsl = (uint8_t *)malloc(new_dsl_sz);
+    if (!new_mod || !new_dsl) {
+        free(new_cont); free(new_mod); free(new_dsl);
+        if (err_buf) snprintf(err_buf, err_cap, "OOM");
+        return -1;
+    }
+    memcpy(new_mod, src + fn_mod.offset, mod_ip);
+    memcpy(new_mod + mod_ip, hook_mod, hm);
+    memcpy(new_mod + mod_ip + hm, src + fn_mod.offset + mod_ip, fn_mod.size - mod_ip);
+
+    memcpy(new_dsl, hook_dsl, hd);
+    memcpy(new_dsl + hd, src + fn_dsl.offset, fn_dsl.size);
+
+    const char *adds[2] = { "__dngOvInit", "__dngOvRender" };
+    struct func_patch fps[3] = {
+        { (uint32_t)fid_cont, new_cont, fn_cont.size, fn_cont.frameSize },
+        { (uint32_t)fid_mod,  new_mod,  new_mod_sz,   fn_mod.frameSize + grow },
+        { (uint32_t)fid_dsl,  new_dsl,  new_dsl_sz,   fn_dsl.frameSize + grow },
+    };
+
+    uint8_t *rebuilt = rebuild_hbc(src, &H, &S, adds, 2, fps, 3, out_len);
+    free(new_cont);
+    free(new_mod);
+    free(new_dsl);
+    if (!rebuilt) {
+        if (err_buf) snprintf(err_buf, err_cap, "overlay HBC rebuild failed");
+        return -1;
+    }
+
+    if (err_buf) {
+        snprintf(err_buf, err_cap, "cont=F%d@%u+mod=F%d@%u+dsl=F%d -> %zu B",
+                 fid_cont, cont_jmp_ip, fid_mod, mod_ip, fid_dsl, *out_len);
+    }
+    *out_buf = rebuilt;
+    return 1;
+}
+
 #ifdef HBC_PATCH_TEST
 int main(int argc, char **argv) {
     if (argc < 2) { fprintf(stderr, "usage: %s <in.hbc> [out.hbc]\n", argv[0]); return 2; }
@@ -804,8 +1085,9 @@ int main(int argc, char **argv) {
 
     uint8_t *out = NULL;
     size_t out_len = 0;
-    char msg[256];
+    char msg[256] = {0};
     int rc = hbc_patch_voice_chat(buf, n, &out, &out_len, msg, sizeof(msg));
+    if (rc == 0) rc = hbc_patch_overlay(buf, n, &out, &out_len, msg, sizeof(msg));
     printf("rc=%d msg=%s\n", rc, msg);
     if (rc == 1 && argc >= 3) {
         FILE *o = fopen(argv[2], "wb");

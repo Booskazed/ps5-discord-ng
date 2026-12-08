@@ -30,6 +30,9 @@ void dng_ident_init(void);
 /* Chrome User-Agent matching the web super properties. */
 const char *dng_ident_user_agent(void);
 
+/* Web client super properties JSON matching X-Super-Properties (for OP 2 IDENTIFY). */
+const char *dng_ident_web_properties(void);
+
 /* PS5 SceDiscordDaemon User-Agent for signed-in WebSocket and REST calls. */
 const char *dng_ident_console_user_agent(void);
 

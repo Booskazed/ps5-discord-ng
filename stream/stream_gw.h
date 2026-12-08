@@ -73,4 +73,7 @@ uint32_t stream_gw_request_vc_leave(void);
 int stream_gw_get_vc_cmd_json(char *out, size_t cap);
 void stream_gw_ack_vc_cmd(uint32_t seq, int ok, const char *err);
 
+/* Recent voice-channel / DM messages for the in-game overlay (JSON array). */
+int stream_gw_get_chat_toasts_json(char *out, size_t cap);
+
 #endif

@@ -20,6 +20,7 @@
 
 static pthread_once_t g_once = PTHREAD_ONCE_INIT;
 static char g_ua[160];
+static char g_web_props[1024];
 static char g_rest[2048];
 
 static void uuid4(char out[37]) {
@@ -87,11 +88,11 @@ static void init_once(void) {
     uuid4(launch_id);
     uuid4(heartbeat_id);
 
-    char rest_props[1024], extra[128], b64[1400];
+    char extra[128], b64[1400];
     snprintf(extra, sizeof(extra),
              ",\"client_heartbeat_session_id\":\"%s\",\"client_app_state\":\"focused\"", heartbeat_id);
-    super_props(rest_props, sizeof(rest_props), build, launch_id, extra);
-    base64(rest_props, b64, sizeof(b64));
+    super_props(g_web_props, sizeof(g_web_props), build, launch_id, extra);
+    base64(g_web_props, b64, sizeof(b64));
     snprintf(g_rest, sizeof(g_rest),
              "Accept: */*\r\n"
              "Accept-Language: " LOCALE ",en;q=0.9\r\n"
@@ -116,6 +117,8 @@ const char *dng_ident_user_agent(void) {
 
 
 const char *dng_ident_rest_headers(void) { dng_ident_init(); return g_rest; }
+
+const char *dng_ident_web_properties(void) { dng_ident_init(); return g_web_props; }
 
 /* SceDiscordDaemon (Discord Social SDK 1.8.21747, FW 12.x/13.x) REST identity:
  * its HTTP template User-Agent and the super properties it sends, keys sorted

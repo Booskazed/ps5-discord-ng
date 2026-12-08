@@ -8,8 +8,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <unistd.h>
 
 #define AC_DST_CAP (12u * 1024u * 1024u) /* 12 MB RW buffer for dynamically rebuilt NPXS40036 */
+#define OV_DST_CAP (4u  * 1024u * 1024u) /*  4 MB RW buffer for dynamically rebuilt NPXS40297 */
 #define SKIP_MAX   16u
 
 /* Context offsets matching caves/hermes_cave.c */
@@ -24,29 +26,40 @@
 #define CTX_PATCH_VER   0x114u   /* hermes_ctx.pad0: hbc_patch version that built ac_dst */
 #define HBC_PATCH_VER   3u       /* bump whenever hbc_patch_voice_chat() output changes */
 #define CTX_SKIP_HASHES 0x118u
+#define CTX_OV_DST_PTR  0x258u
+#define CTX_OV_BUILT    0x260u
+#define CTX_OV_DST_SZ   0x268u
+#define CTX_OV_HASH     0x270u
+#define CTX_OV_PATCH_VER 0x288u
+#define OV_PATCH_VER    1u       /* bump whenever hbc_patch_overlay() output changes */
+#define PRE_AC_OFF      0x1000u
+#define PRE_OV_OFF      0x4000u
+#define CAVE_SZ         0x8000u
 
 static uintptr_t g_cave_addr = 0;
 static uintptr_t g_ac_dst    = 0;
+static uintptr_t g_ov_dst    = 0;
 
-/* Zero-fill ac_dst while SceShellUI is attached (PT_IO write). The live writer
+/* Zero-fill dst while SceShellUI is attached (PT_IO write). The live writer
  * (kernel_proc_copyin, page-table walk) can only write pages already backed by
  * private memory; a never-touched mmap has none, so every write to it failed. */
-static int prefault_ac_dst(pid_t pid, fn_remote_write_t r_write, uintptr_t dst) {
+static int prefault_dst(pid_t pid, fn_remote_write_t r_write, uintptr_t dst, size_t cap, const char *label) {
     const size_t chunk = 0x40000u;
     uint8_t *zero = calloc(1, chunk);
     if (!zero) return -1;
     int rc = 0;
-    for (size_t o = 0; o < AC_DST_CAP && rc == 0; o += chunk)
+    for (size_t o = 0; o < cap && rc == 0; o += chunk)
         rc = r_write(pid, dst + o, zero, chunk);
     free(zero);
-    slog("[hermes_ui] %s ac_dst %#lx (%u KiB)\n", rc == 0 ? "prefaulted" : "FAILED to prefault",
-         (unsigned long)dst, AC_DST_CAP / 1024u);
+    slog("[hermes_ui] %s %s %#lx (%zu KiB)\n", rc == 0 ? "prefaulted" : "FAILED to prefault",
+         label, (unsigned long)dst, cap / 1024u);
     return rc;
 }
 
 void hermes_ui_reset(void) {
     g_cave_addr = 0;
     g_ac_dst    = 0;
+    g_ov_dst    = 0;
 }
 
 /* Signature bytes for libhermes-0.11.sprx runtime discovery (firmware-independent) */
@@ -100,6 +113,8 @@ static const char PRELUDE_AC[] =
 "    if(RN.NativeModules)globalThis.__dngNM=RN.NativeModules;"
 "    var MLI=RN.MenuListItemPS,Picker=RN.Picker,PopupCTA=UI.PopupCTA;"
 "    var Q=['720p30','720p60','1080p30','1080p60'],API='http://127.0.0.1:8099/api/';"
+"    var PK=['topRight','topLeft','bottomRight','bottomLeft'],PL=['Top Right','Top Left','Bottom Right','Bottom Left'];"
+"    var defOv={supported:true,enabled:true,pos:'topRight',show_self:true,chat_toasts:true};"
 "    function useStatus(){"
 "      var s=R.useState(globalThis.__dngState||{state:'idle',paused:false,preset:3});"
 "      var refresh=R.useCallback(function(){"
@@ -109,8 +124,18 @@ static const char PRELUDE_AC[] =
 "      R.useEffect(function(){refresh();var t=setInterval(refresh,2000);return function(){clearInterval(t);};},[refresh]);"
 "      return [s[0],refresh];"
 "    }"
+"    function useOverlay(){"
+"      var o=R.useState(globalThis.__dngOvMenu||defOv);"
+"      var refresh=R.useCallback(function(){"
+"        fetch(API+'overlay').then(function(r){return r.json();})"
+"          .then(function(j){if(j&&typeof j.enabled==='boolean'){globalThis.__dngOvMenu=j;o[1](j);}}).catch(function(){});"
+"      },[]);"
+"      R.useEffect(function(){refresh();var t=setInterval(refresh,2000);return function(){clearInterval(t);};},[refresh]);"
+"      return [o[0],o[1],refresh];"
+"    }"
 "    function post(p,done){fetch(API+p,{method:'POST'}).then(function(){done();setTimeout(done,450);},done);}"
 "    function DngGoLive(p){"
+"      try{"
 "      var ch=useChannel(),st=useStatus(),s=st[0],refresh=st[1];"
 "      if(!ch||ch.channelType!=='DISCORD'||!ch.isChannelActive)return null;"
 "      var live=(s.state==='live'||s.state==='connecting'),q=Q[s.preset]||Q[3];"
@@ -130,15 +155,44 @@ static const char PRELUDE_AC[] =
 "        accessibilityLabelOnOpen:'Discord Go Live options',items:items,onOpen:refresh,"
 "        tooltipProps:{allowFontScaling:fs,tooltip:{text:live?'Live on Discord':'Go Live',mode:'dark',"
 "          tooltipPosition:'bottom',horizontalCollision:'fit',accessibilitySpeakable:false}}});"
+"      }catch(e){return null;}"
+"    }"
+"    function DngOverlay(p){"
+"      try{"
+"      var ch=useChannel(),st=useOverlay(),ov=st[0],setOv=st[1],refresh=st[2];"
+"      if(!ch||ch.channelType!=='DISCORD'||!ch.isChannelActive||ov.supported===false)return null;"
+"      function setOvField(qs,patch){"
+"        var nxt=Object.assign({},ov,patch);globalThis.__dngOvMenu=nxt;setOv(nxt);"
+"        post('overlay?'+qs,refresh);"
+"      }"
+"      var items=["
+"        J.jsx(MLI.Button,{label:'Voice Overlay: '+(ov.enabled?'On':'Off'),icon:'voice',testID:'dng-ov-toggle',allowFontScaling:fs,"
+"          onPress:function(){setOvField('enabled='+(ov.enabled?0:1),{enabled:!ov.enabled});}},'ov-toggle'),"
+"        J.jsx(MLI.Dropdown,{label:'Overlay Position',value:Math.max(0,PK.indexOf(ov.pos||'topRight')),disabled:!ov.enabled,testID:'dng-ov-pos',allowFontScaling:fs,"
+"          onValueChange:function(v){var k=PK[v]||PK[0];setOvField('pos='+k,{pos:k});},"
+"          children:PL.map(function(t,i){return J.jsx(Picker.Item,{label:t,value:i,testID:'dng-ov-pos-'+i},t);})},'ov-pos'),"
+"        J.jsx(MLI.Button,{label:'Show Myself: '+(ov.show_self?'On':'Off'),icon:'account_info',disabled:!ov.enabled,testID:'dng-ov-self',allowFontScaling:fs,"
+"          onPress:function(){setOvField('show_self='+(ov.show_self?0:1),{show_self:!ov.show_self});}},'ov-self'),"
+"        J.jsx(MLI.Button,{label:'Chat Popups: '+(ov.chat_toasts!==false?'On':'Off'),icon:'messages',disabled:!ov.enabled,testID:'dng-ov-chat',allowFontScaling:fs,"
+"          onPress:function(){var nx=(ov.chat_toasts===false);setOvField('chat='+(nx?1:0),{chat_toasts:nx});}},'ov-chat')"
+"      ];"
+"      return J.jsx(PopupCTA,{style:p.style,icon:'voice',indicatorIcon:ov.enabled?'active':'none',"
+"        testID:'dng-overlay-cta-button',accessibilityLabel:'Voice Overlay',"
+"        accessibilityLabelOnOpen:'Voice Overlay options',items:items,onOpen:refresh,"
+"        tooltipProps:{allowFontScaling:fs,tooltip:{text:'Voice Overlay',mode:'dark',"
+"          tooltipPosition:'bottom',horizontalCollision:'fit',accessibilitySpeakable:false}}});"
+"      }catch(e){return null;}"
 "    }"
 "    globalThis.__dngGoLive=DngGoLive;"
+"    globalThis.__dngOverlay=DngOverlay;"
 "  }catch(e){}"
 "};"
 "globalThis.__dngVcButtons=function(b,channelType){"
 "  try{"
 "    if(channelType!=='DISCORD'||!globalThis.__dngGoLive||!b||!b.length)return;"
 "    var i=b.length-1;if(!b[i]||b[i].key!=='more')i=b.length;"
-"    b.splice(i,0,{Component:globalThis.__dngGoLive,key:'dng-go-live'});"
+"    if(globalThis.__dngOverlay)b.splice(i,0,{Component:globalThis.__dngGoLive,key:'dng-go-live'},{Component:globalThis.__dngOverlay,key:'dng-overlay'});"
+"    else b.splice(i,0,{Component:globalThis.__dngGoLive,key:'dng-go-live'});"
 "  }catch(e){}"
 "};"
 "(function(){"
@@ -175,6 +229,183 @@ static const char PRELUDE_AC[] =
 "    }).catch(function(){});"
 "  },1500);"
 "})();"
+"})();";
+
+/* Live Discord voice overlay prelude injected into NPXS40297 (rnps-social-interaction-overlay).
+ * Renders semi-transparent circular user avatars in the configured corner (default top-right),
+ * speaking rings, mute/deafen badges, Go Live status pill, and in-game chat/DM popups. */
+static const char PRELUDE_OV[] =
+"(function(){"
+"if(globalThis.__dngOV)return;globalThis.__dngOV=1;"
+"var API='http://127.0.0.1:8099/api/overlay';"
+"var defCfg={enabled:true,pos:'topRight',show_self:true,chat_toasts:true,in_game:false,"
+"idle_opacity:0.45,other_idle_opacity:0.58,talk_opacity:0.95,stream_state:'idle',stream_paused:false,viewer_count:0,messages:[]};"
+"globalThis.__dngOvInit=function(slots,req){"
+"  try{"
+"    if(globalThis.__dngOvRender||!slots||!slots.length)return;"
+"    var R=null,J=null,CMCtx=null,RN=null;"
+"    for(var i=0;i<slots.length;i++){"
+"      var x=slots[i];if(!x)continue;"
+"      var d=x['default']||x;"
+"      if(!R&&d&&typeof d.useContext==='function'&&typeof d.useState==='function'&&typeof d.useEffect==='function')R=d;"
+"      if(!J&&typeof x.jsx==='function')J=x;"
+"      if(!CMCtx&&x.ChannelMemberContext)CMCtx=x.ChannelMemberContext;"
+"    }"
+"    if(typeof req==='function'){try{RN=req(1);}catch(e){}if(!RN||!RN.View){try{RN=req(0);}catch(e){}}}"
+"    if(!R||!J||!CMCtx||!RN||!RN.View||!RN.Image)return;"
+"    var View=RN.View,Image=RN.Image,Text=RN.Text,IconPS=RN.IconPS,Anim=RN.Animated,NM=RN.NativeModules;"
+"    var FS=RN.FontSizePS||{};"
+"    var fsVals=Object.keys(FS).map(function(k){return FS[k];}).filter(function(v){return typeof v==='number';}).sort(function(a,b){return a-b;});"
+"    function pickFs(w){if(!fsVals.length)return undefined;var b=fsVals[0],bd=Math.abs(b-w);for(var i=1;i<fsVals.length;i++){var d=Math.abs(fsVals[i]-w);if(d<bd){b=fsVals[i];bd=d;}}return b;}"
+"    var fsSm=pickFs(14),fsMd=pickFs(18),fsLg=pickFs(22);"
+"    var NA=NM&&(NM.VshNMApplicationShellUINativeAppModule||NM.VshNMApplicationNativeAppModule);"
+"    var AView=(Anim&&Anim.View&&Anim.Value&&Anim.timing)?Anim.View:null;"
+"    function posStyle(pos,topVal){"
+"      var s={position:'absolute',flexDirection:'column'};"
+"      if(pos==='topLeft'){s.top=topVal;s.left=40;s.alignItems='flex-start';}"
+"      else if(pos==='bottomLeft'){s.bottom=40;s.left=40;s.alignItems='flex-start';}"
+"      else if(pos==='bottomRight'){s.bottom=40;s.right=40;s.alignItems='flex-end';}"
+"      else{s.top=topVal;s.right=40;s.alignItems='flex-end';}"
+"      return s;"
+"    }"
+"    globalThis.__dngOvRender=function(){"
+"      try{"
+"      var cm=R.useContext(CMCtx);"
+"      var st=R.useState(globalThis.__dngOvCfg||defCfg),cfg=st[0],setCfg=st[1];"
+"      var fg=R.useState(null),fgGame=fg[0],setFgGame=fg[1];"
+"      var inGame=(fgGame!==null)?fgGame:!!cfg.in_game;"
+"      var wantTop=inGame?40:128;"
+"      var yRef=R.useRef?R.useRef(null):null;"
+"      if(yRef&&!yRef.current&&AView)yRef.current=new Anim.Value(wantTop);"
+"      R.useEffect(function(){"
+"        if(yRef&&yRef.current&&AView){"
+"          Anim.timing(yRef.current,{toValue:wantTop,duration:300,useNativeDriver:false}).start();"
+"        }"
+"      },[wantTop]);"
+"      R.useEffect(function(){"
+"        if(!NA||typeof NA.GetRunningAppList!=='function')return;"
+"        var alive=true;"
+"        function chk(){"
+"          NA.GetRunningAppList().then(function(list){"
+"            if(!alive||!list)return;"
+"            var focused=false;"
+"            for(var k in list){var a=list[k];if(a&&a.isFocused&&!a.suspended){focused=true;break;}}"
+"            setFgGame(focused);"
+"          }).catch(function(){});"
+"        }"
+"        chk();var t=setInterval(chk,400);"
+"        return function(){alive=false;clearInterval(t);};"
+"      },[]);"
+"      R.useEffect(function(){"
+"        var alive=true;"
+"        function poll(){"
+"          fetch(API).then(function(r){return r.json();}).then(function(j){"
+"            if(alive&&j&&typeof j.enabled==='boolean'){globalThis.__dngOvCfg=j;setCfg(j);}"
+"          }).catch(function(){});"
+"        }"
+"        poll();var t=setInterval(poll,1000);"
+"        return function(){alive=false;clearInterval(t);};"
+"      },[]);"
+"      if(!cfg.enabled||!cm)return null;"
+"      var ids=cm.memberIds||[],map=cm.members||{};"
+"      var avatars=[];"
+"      for(var i=0;i<ids.length;i++){"
+"        var m=map[ids[i]];if(!m)continue;"
+"        var me=!!m.isMe;"
+"        if(!cfg.show_self&&me)continue;"
+"        var talk=!!m.isTalking;"
+"        var ms=m.discordMuteState||{};"
+"        var deaf=!!(ms.isSelfDeaf||ms.isServerDeaf);"
+"        var muted=!deaf&&!!(ms.isSelfMuted||ms.isServerMuted||ms.isPeerMuted);"
+"        var op=talk?(me?(cfg.talk_opacity||0.95):1.0):(me?(cfg.idle_opacity||0.45):(cfg.other_idle_opacity||0.58));"
+"        var ringCol=me?'#23a55a':'#3898ff';"
+"        var ringBg=me?'rgba(35,165,90,0.24)':'rgba(56,152,255,0.24)';"
+"        var url=m.discordAvatarUrl||'';"
+"        var name=m.discordUserName||'?';"
+"        var inner=url"
+"          ?J.jsx(Image,{source:{uri:url},style:{width:48,height:48,borderRadius:24}},'img')"
+"          :J.jsx(View,{style:{width:48,height:48,borderRadius:24,backgroundColor:'#5865F2',justifyContent:'center',alignItems:'center'},"
+"              children:Text?J.jsx(Text,{style:{color:'#fff',fontSize:fsLg},children:name.charAt(0).toUpperCase()}):null},'init');"
+"        var avChildren=[inner];"
+"        if(deaf||muted){"
+"          var bIcon=IconPS"
+"            ?J.jsx(IconPS,{iconId:deaf?'sound_mute_status':'mic_mute_status',style:{width:14,height:14}})"
+"            :(Text?J.jsx(Text,{style:{color:'#fff',fontSize:fsSm},children:deaf?'D':'M'}):null);"
+"          if(bIcon)avChildren.push(J.jsx(View,{"
+"            style:{position:'absolute',bottom:-2,right:-2,width:22,height:22,borderRadius:11,"
+"                   backgroundColor:'#da373c',borderWidth:2,borderColor:'#111214',"
+"                   justifyContent:'center',alignItems:'center'},"
+"            children:bIcon"
+"          },'mute'));"
+"        }"
+"        avatars.push(J.jsx(View,{"
+"          style:{width:58,height:58,borderRadius:29,marginBottom:10,justifyContent:'center',alignItems:'center',"
+"                 opacity:op,borderWidth:talk?3:2,"
+"                 borderColor:talk?ringCol:'rgba(255,255,255,0.20)',"
+"                 backgroundColor:talk?ringBg:'rgba(0,0,0,0.35)'},"
+"          children:avChildren"
+"        },'av_'+String(ids[i])));"
+"      }"
+"      var pill=null;"
+"      if((cfg.stream_state==='live'||cfg.stream_state==='connecting')&&Text){"
+"        var paused=!!cfg.stream_paused;"
+"        var conn=(cfg.stream_state==='connecting');"
+"        var vc=(typeof cfg.viewer_count==='number')?cfg.viewer_count:0;"
+"        var lbl=conn?'LIVE...':(paused?'PAUSED':('LIVE'+(vc>0?' \u00b7 '+vc:'')));"
+"        pill=J.jsx(View,{"
+"          style:{flexDirection:'row',alignItems:'center',backgroundColor:'rgba(17,18,20,0.84)',"
+"                 borderRadius:14,paddingHorizontal:10,paddingVertical:5,marginBottom:10,"
+"                 borderWidth:1,borderColor:(paused||conn)?'rgba(240,178,50,0.6)':'rgba(242,63,66,0.7)'},"
+"          children:["
+"            IconPS?J.jsx(IconPS,{iconId:'broadcast_live',style:{width:16,height:16,marginRight:6,tintColor:(paused||conn)?'#f0b232':'#f23f42'}},'dot')"
+"                  :J.jsx(View,{style:{width:8,height:8,borderRadius:4,backgroundColor:(paused||conn)?'#f0b232':'#f23f42',marginRight:6}},'dot'),"
+"            J.jsx(Text,{style:{color:'#fff',fontSize:fsSm},children:lbl},'lbl')"
+"          ]"
+"        },'live_pill');"
+"      }"
+"      var toasts=[];"
+"      if(cfg.chat_toasts!==false&&cfg.messages&&cfg.messages.length&&Text){"
+"        for(var ti=0;ti<cfg.messages.length;ti++){"
+"          var msg=cfg.messages[ti];if(!msg||!msg.text)continue;"
+"          var an=msg.author||'Discord';"
+"          var tav=J.jsx(View,{style:{width:28,height:28,borderRadius:14,backgroundColor:msg.dm?'#5865F2':'#2b2d31',justifyContent:'center',alignItems:'center'},"
+"            children:IconPS?J.jsx(IconPS,{iconId:msg.dm?'messages':'3rd_party_discord_white',style:{width:16,height:16}})"
+"                           :J.jsx(Text,{style:{color:'#fff',fontSize:fsSm},children:an.charAt(0).toUpperCase()})},'tic');"
+"          toasts.push(J.jsx(View,{"
+"            style:{maxWidth:360,flexDirection:'row',alignItems:'flex-start',backgroundColor:'rgba(17,18,20,0.86)',"
+"                   borderRadius:12,paddingHorizontal:10,paddingVertical:8,marginBottom:8,"
+"                   borderWidth:1,borderColor:msg.dm?'rgba(88,101,242,0.7)':'rgba(255,255,255,0.16)'},"
+"            children:["
+"              tav,"
+"              J.jsx(View,{style:{marginLeft:8,flexShrink:1},children:["
+"                J.jsx(Text,{style:{color:msg.dm?'#949cf7':'#fff',fontSize:fsSm},numberOfLines:1,"
+"                  children:(msg.dm?'[DM] ':'')+an},'ta'),"
+"                J.jsx(Text,{style:{color:'#dbdee1',fontSize:fsSm,marginTop:2},numberOfLines:2,children:msg.text},'tb')"
+"              ]},'tc')"
+"            ]"
+"          },'msg_'+(msg.id||ti)));"
+"        }"
+"      }"
+"      var isBottom=(cfg.pos==='bottomLeft'||cfg.pos==='bottomRight');"
+"      var rows=[];"
+"      if(isBottom){"
+"        for(var k=0;k<toasts.length;k++)rows.push(toasts[k]);"
+"        if(pill)rows.push(pill);"
+"        for(var k=0;k<avatars.length;k++)rows.push(avatars[k]);"
+"      }else{"
+"        if(pill)rows.push(pill);"
+"        for(var k=0;k<avatars.length;k++)rows.push(avatars[k]);"
+"        for(var k=0;k<toasts.length;k++)rows.push(toasts[k]);"
+"      }"
+"      if(!rows.length)return null;"
+"      var useA=!!(yRef&&yRef.current&&AView);"
+"      var boxStyle=posStyle(cfg.pos,useA?yRef.current:wantTop);"
+"      return J.jsx(View,{style:{position:'absolute',top:0,left:0,right:0,bottom:0},"
+"        children:J.jsx(useA?AView:View,{style:boxStyle,children:rows})});"
+"      }catch(e){return null;}"
+"    };"
+"  }catch(e){}"
+"};"
 "})();";
 
 static inline void put64(uint8_t *p, uint64_t v) { memcpy(p, &v, 8); }
@@ -252,10 +483,111 @@ static int discover_vslot(pid_t pid, uintptr_t base, fn_remote_read_t r_read, ui
     return 0;
 }
 
+static int overlay_app_present(void) {
+    return access("/system_ex/rnps/apps/NPXS40297/manifest.json", F_OK) == 0;
+}
+
+static void enable_active_speaker_overlay(pid_t pid, fn_remote_read_t r_read, fn_remote_write_t r_write) {
+    if (!overlay_app_present()) {
+        slog("[hermes_ui] overlay: NPXS40297 not present on this FW — skipping\n");
+        return;
+    }
+    uintptr_t base = kernel_dynlib_mapbase_addr(pid, 0);
+    if (!base) return;
+
+    /* Walk SceShellUI eboot segments: .text (X), .rodata (R), .data (RW). */
+    uintptr_t p = base, text_end = 0, ro_end = 0, data_end = 0;
+    const uintptr_t limit = base + 0x2000000u;
+    while (p < limit) {
+        int pr = kernel_get_vmem_protection(pid, p, 1);
+        if (pr < 0) {
+            if (!ro_end) { p += 0x4000u; continue; }
+            break;
+        }
+        if (!text_end && !(pr & PROT_EXEC)) text_end = p;
+        else if (text_end && !ro_end && (pr & PROT_WRITE)) ro_end = p;
+        if (ro_end) data_end = p + 0x4000u;
+        p += 0x4000u;
+    }
+    if (!text_end || !ro_end || data_end <= ro_end) {
+        slog("[hermes_ui] overlay: could not map SceShellUI eboot segments (base=%#lx)\n", (unsigned long)base);
+        return;
+    }
+
+    const char needle[] = "sceVoiceChatGetIsFeatureEnabled";
+    const size_t nlen = sizeof(needle); /* includes NUL */
+    const size_t chunk_sz = 0x40000u;
+    uint8_t *buf = malloc(chunk_sz + nlen);
+    if (!buf) return;
+
+    /* 1. Find string address in .rodata */
+    uintptr_t str_va = 0;
+    for (uintptr_t a = text_end; a < ro_end && !str_va; a += chunk_sz) {
+        size_t len = (ro_end - a > chunk_sz + nlen) ? (chunk_sz + nlen) : (size_t)(ro_end - a);
+        if (r_read(pid, a, buf, len) != 0) continue;
+        for (size_t i = 0; i + nlen <= len; i++) {
+            if (buf[i] == 's' && memcmp(buf + i, needle, nlen) == 0) {
+                str_va = a + i;
+                break;
+            }
+        }
+    }
+    if (!str_va) {
+        free(buf);
+        slog("[hermes_ui] overlay: sceVoiceChatGetIsFeatureEnabled not found (older FW?)\n");
+        return;
+    }
+
+    /* 2. Find {str_va, fn_va} entry in .data.rel.ro / .data */
+    uintptr_t fn_va = 0;
+    uint64_t want = (uint64_t)str_va;
+    for (uintptr_t a = text_end; a < data_end && !fn_va; a += chunk_sz) {
+        size_t len = (data_end - a > chunk_sz + 16) ? (chunk_sz + 16) : (size_t)(data_end - a);
+        if (r_read(pid, a, buf, len) != 0) continue;
+        for (size_t i = 0; i + 16 <= len; i += 8) {
+            uint64_t v = 0;
+            memcpy(&v, buf + i, 8);
+            if (v == want) {
+                uint64_t f = 0;
+                memcpy(&f, buf + i + 8, 8);
+                if (f >= base && f < text_end) {
+                    fn_va = (uintptr_t)f;
+                    break;
+                }
+            }
+        }
+    }
+    free(buf);
+    if (!fn_va) {
+        slog("[hermes_ui] overlay: P/Invoke table entry for sceVoiceChatGetIsFeatureEnabled not found\n");
+        return;
+    }
+
+    uint8_t cur[6] = {0};
+    const uint8_t patch[6] = { 0xb8, 0x01, 0x00, 0x00, 0x00, 0xc3 }; /* mov eax, 1; ret */
+    if (r_read(pid, fn_va, cur, sizeof(cur)) != 0) return;
+    if (memcmp(cur, patch, sizeof(patch)) == 0) {
+        slog("[hermes_ui] overlay: sceVoiceChatGetIsFeatureEnabled already patched @%#lx\n", (unsigned long)fn_va);
+        return;
+    }
+    if (cur[0] != 0x55 || cur[1] != 0x48 || cur[2] != 0x89 || cur[3] != 0xe5) {
+        slog("[hermes_ui] overlay: unexpected prologue at %#lx (%02x %02x %02x %02x)\n",
+             (unsigned long)fn_va, cur[0], cur[1], cur[2], cur[3]);
+        return;
+    }
+    int prot = kernel_get_vmem_protection(pid, fn_va, sizeof(patch));
+    kernel_set_vmem_protection(pid, fn_va, sizeof(patch), PROT_READ | PROT_WRITE | PROT_EXEC);
+    int ok = (r_write(pid, fn_va, patch, sizeof(patch)) == 0);
+    if (prot >= 0) kernel_set_vmem_protection(pid, fn_va, sizeof(patch), prot);
+    slog("[hermes_ui] overlay: %s sceVoiceChatGetIsFeatureEnabled @%#lx (+%#lx)\n",
+         ok ? "ENABLED" : "FAILED to patch", (unsigned long)fn_va, (unsigned long)(fn_va - base));
+}
+
 int hermes_ui_install(pid_t shell_pid, uintptr_t gadget,
                       fn_remote_mmap_rwx_t r_mmap,
                       fn_remote_read_t r_read,
                       fn_remote_write_t r_write) {
+    enable_active_speaker_overlay(shell_pid, r_read, r_write);
     uint32_t h_hermes = 0;
     if (kernel_dynlib_handle(shell_pid, "libhermes-0.11.sprx", &h_hermes) != 0) {
         slog("[hermes_ui] libhermes-0.11.sprx not loaded in SceShellUI\n");
@@ -277,15 +609,13 @@ int hermes_ui_install(pid_t shell_pid, uintptr_t gadget,
     uint8_t probe[8] = {0};
     if (cur_slot >= HB_SYM_HOOK_EVAL_JS &&
         r_read(shell_pid, (uintptr_t)(cur_slot - HB_SYM_HOOK_EVAL_JS), probe, 8) == 0 &&
-        memcmp(probe, "DSCNGHB1", 8) == 0) {
+        memcmp(probe, "DSCNGHB2", 8) == 0) {
         g_cave_addr = (uintptr_t)(cur_slot - HB_SYM_HOOK_EVAL_JS);
-        uint64_t dst = 0;
-        if (r_read(shell_pid, g_cave_addr + CTX_AC_DST_PTR, &dst, 8) == 0) {
-            g_ac_dst = (uintptr_t)dst;
-        }
-        /* A cave left by an older build keeps running its old code. Refresh the code
-         * (never the shared ctx) when it differs; ShellUI is attached and stopped here,
-         * and the hook entry offset is the same in every build. */
+        uint64_t dst = 0, odst = 0;
+        if (r_read(shell_pid, g_cave_addr + CTX_AC_DST_PTR, &dst, 8) == 0) g_ac_dst = (uintptr_t)dst;
+        if (r_read(shell_pid, g_cave_addr + CTX_OV_DST_PTR, &odst, 8) == 0) g_ov_dst = (uintptr_t)odst;
+
+        /* Refresh cave code if it differs (ShellUI is stopped here). */
         const size_t code_off = HB_SYM_DNG_BUF_DTOR;
         const size_t code_len = sizeof(hermes_cave_bin) - code_off;
         uint8_t *live = malloc(code_len);
@@ -296,67 +626,104 @@ int hermes_ui_install(pid_t shell_pid, uintptr_t gadget,
                  (unsigned long)g_cave_addr);
         }
         free(live);
-        /* Also refresh PRELUDE_AC at cave+0x1000 (and its length at cave+0x98) if changed. */
-        {
-            const size_t pre_off = 0x1000u;
-            const size_t pre_len = sizeof(PRELUDE_AC) - 1;
-            if (pre_off + pre_len + 1 <= 0x4000u) {
-                uint64_t cur_len = 0;
-                char *cur_pre = malloc(pre_len + 1);
-                int diff = 1;
-                if (cur_pre && r_read(shell_pid, g_cave_addr + 0x98, &cur_len, 8) == 0 &&
-                    cur_len == (uint64_t)pre_len &&
-                    r_read(shell_pid, g_cave_addr + pre_off, cur_pre, pre_len) == 0 &&
-                    memcmp(cur_pre, PRELUDE_AC, pre_len) == 0) {
-                    diff = 0;
-                }
-                free(cur_pre);
-                if (diff) {
-                    uint64_t nlen = (uint64_t)pre_len;
-                    int ok = (r_write(shell_pid, g_cave_addr + pre_off, PRELUDE_AC, pre_len + 1) == 0 &&
-                              r_write(shell_pid, g_cave_addr + 0x98, &nlen, 8) == 0);
-                    slog("[hermes_ui] %s PRELUDE_AC (%zu B) at %#lx\n",
-                         ok ? "refreshed" : "FAILED to refresh", pre_len, (unsigned long)(g_cave_addr + pre_off));
-                }
+
+        /* Refresh PRELUDE_AC (0x1000) and PRELUDE_OV (0x2800) if changed. */
+        struct { const char *src; size_t len; size_t off; size_t sz_off; const char *name; } pres[2] = {
+            { PRELUDE_AC, sizeof(PRELUDE_AC) - 1, PRE_AC_OFF, 0x98u,  "PRELUDE_AC" },
+            { PRELUDE_OV, sizeof(PRELUDE_OV) - 1, PRE_OV_OFF, 0x2c0u, "PRELUDE_OV" },
+        };
+        for (int pi = 0; pi < 2; pi++) {
+            uint64_t cur_len = 0;
+            char *cur_pre = malloc(pres[pi].len + 1);
+            int diff = 1;
+            if (cur_pre && r_read(shell_pid, g_cave_addr + pres[pi].sz_off, &cur_len, 8) == 0 &&
+                cur_len == (uint64_t)pres[pi].len &&
+                r_read(shell_pid, g_cave_addr + pres[pi].off, cur_pre, pres[pi].len) == 0 &&
+                memcmp(cur_pre, pres[pi].src, pres[pi].len) == 0) {
+                diff = 0;
+            }
+            free(cur_pre);
+            if (diff) {
+                uint64_t nlen = (uint64_t)pres[pi].len;
+                int ok = (r_write(shell_pid, g_cave_addr + pres[pi].off, pres[pi].src, pres[pi].len + 1) == 0 &&
+                          r_write(shell_pid, g_cave_addr + pres[pi].sz_off, &nlen, 8) == 0);
+                slog("[hermes_ui] %s %s (%zu B) at %#lx\n",
+                     ok ? "refreshed" : "FAILED to refresh", pres[pi].name, pres[pi].len,
+                     (unsigned long)(g_cave_addr + pres[pi].off));
             }
         }
-        /* ac_dst is never rewritten while it holds a built bundle: Hermes runtimes
-         * execute straight from it. A bundle built by an older patcher goes into a
-         * fresh buffer instead (the old one stays mapped for runtimes still using it). */
+
+        /* Rebuild ac_dst or ov_dst into a fresh buffer if patcher version bumped. */
         uint64_t built = 0;
         uint32_t ver = 0;
         r_read(shell_pid, g_cave_addr + CTX_DYN_BUILT, &built, 8);
         r_read(shell_pid, g_cave_addr + CTX_PATCH_VER, &ver, 4);
         if (built == 1 && ver != HBC_PATCH_VER) {
             uintptr_t nd = r_mmap(shell_pid, gadget, AC_DST_CAP);
-            if (nd && prefault_ac_dst(shell_pid, r_write, nd) == 0) {
+            if (nd && prefault_dst(shell_pid, r_write, nd, AC_DST_CAP, "ac_dst") == 0) {
                 uint64_t zero = 0, ndst = (uint64_t)nd;
                 r_write(shell_pid, g_cave_addr + CTX_DYN_BUILT, &zero, 8);
                 r_write(shell_pid, g_cave_addr + CTX_AC_DST_PTR, &ndst, 8);
-                slog("[hermes_ui] bundle in %#lx was built by patcher v%u; rebuilding into %#lx\n",
-                     (unsigned long)g_ac_dst, ver, (unsigned long)nd);
                 g_ac_dst = nd;
             }
-        } else if (g_ac_dst && built != 1) {
-            prefault_ac_dst(shell_pid, r_write, g_ac_dst);   /* older builds never did */
         }
-        slog("[hermes_ui] already installed at vslot=%#lx -> %#lx (cave=%#lx ac_dst=%#lx)\n",
+        uint64_t obuilt = 0;
+        uint32_t over = 0;
+        r_read(shell_pid, g_cave_addr + CTX_OV_BUILT, &obuilt, 8);
+        r_read(shell_pid, g_cave_addr + CTX_OV_PATCH_VER, &over, 4);
+        if (obuilt == 1 && over != OV_PATCH_VER) {
+            uintptr_t nd = r_mmap(shell_pid, gadget, OV_DST_CAP);
+            if (nd && prefault_dst(shell_pid, r_write, nd, OV_DST_CAP, "ov_dst") == 0) {
+                uint64_t zero = 0, ndst = (uint64_t)nd;
+                r_write(shell_pid, g_cave_addr + CTX_OV_BUILT, &zero, 8);
+                r_write(shell_pid, g_cave_addr + CTX_OV_DST_PTR, &ndst, 8);
+                g_ov_dst = nd;
+            }
+        }
+
+        slog("[hermes_ui] already installed at vslot=%#lx -> %#lx (cave=%#lx ac_dst=%#lx ov_dst=%#lx)\n",
              (unsigned long)vslot, (unsigned long)cur_slot,
-             (unsigned long)g_cave_addr, (unsigned long)g_ac_dst);
+             (unsigned long)g_cave_addr, (unsigned long)g_ac_dst, (unsigned long)g_ov_dst);
         return 0;
     }
 
-    /* Pre-allocate 12 MB RW buffer for dynamically rebuilt NPXS40036 HBC */
+    /* Upgrade smoothly from older DSCNGHB1 cave without reboot: unwrap its orig_eval. */
+    {
+        uintptr_t old_base = cur_slot & ~(uintptr_t)0xfffu;
+        uint8_t old_magic[8] = {0};
+        if (old_base && r_read(shell_pid, old_base, old_magic, 8) == 0 &&
+            memcmp(old_magic, "DSCNGHB1", 8) == 0) {
+            uint64_t orig_ev = 0;
+            if (r_read(shell_pid, old_base + 0x08, &orig_ev, 8) == 0 && orig_ev) {
+                slog("[hermes_ui] upgrading DSCNGHB1 cave @%#lx -> DSCNGHB2 (orig=%#lx)\n",
+                     (unsigned long)old_base, (unsigned long)orig_ev);
+                cur_slot = orig_ev;
+            }
+        }
+    }
+
+    /* Pre-allocate 12 MB RW buffer for NPXS40036 and 4 MB RW buffer for NPXS40297 */
     uintptr_t ac_dst = r_mmap(shell_pid, gadget, AC_DST_CAP);
     if (!ac_dst) {
         slog("[hermes_ui] failed to mmap 12 MB HBC dst buffer\n");
         return -1;
     }
-    prefault_ac_dst(shell_pid, r_write, ac_dst);
+    prefault_dst(shell_pid, r_write, ac_dst, AC_DST_CAP, "ac_dst");
 
-    /* Pack cave + JS prelude into one RWX cave (0x4000 bytes = 1 PS5 page) */
-    const size_t cave_sz = 0x4000u;
-    _Static_assert(0x1000u + sizeof(PRELUDE_AC) <= 0x4000u, "PRELUDE_AC exceeds 16KB hermes cave");
+    uintptr_t ov_dst = 0;
+    if (overlay_app_present()) {
+        ov_dst = r_mmap(shell_pid, gadget, OV_DST_CAP);
+        if (!ov_dst) {
+            slog("[hermes_ui] WARN: failed to mmap 4 MB overlay dst buffer\n");
+        } else {
+            prefault_dst(shell_pid, r_write, ov_dst, OV_DST_CAP, "ov_dst");
+        }
+    }
+
+    /* Pack cave + JS preludes into one RWX cave (0x8000 bytes = 2 PS5 pages) */
+    const size_t cave_sz = CAVE_SZ;
+    _Static_assert(PRE_AC_OFF + sizeof(PRELUDE_AC) <= PRE_OV_OFF, "PRELUDE_AC overlaps PRELUDE_OV");
+    _Static_assert(PRE_OV_OFF + sizeof(PRELUDE_OV) <= CAVE_SZ, "PRELUDE_OV exceeds 32KB hermes cave");
     uintptr_t cave = r_mmap(shell_pid, gadget, cave_sz);
     if (!cave) return -1;
 
@@ -364,16 +731,17 @@ int hermes_ui_install(pid_t shell_pid, uintptr_t gadget,
     if (!img) return -1;
     memcpy(img, hermes_cave_bin, sizeof(hermes_cave_bin));
 
-    /* JS prelude at 0x1000 */
-    size_t pre_ac_off = 0x1000u;
+    /* JS preludes at 0x1000 (AC) and 0x4000 (OV) */
     size_t pre_ac_len = sizeof(PRELUDE_AC) - 1;
-    if (pre_ac_off + pre_ac_len + 1 > cave_sz) { free(img); return -1; }
-    memcpy(img + pre_ac_off, PRELUDE_AC, pre_ac_len + 1);
+    size_t pre_ov_len = sizeof(PRELUDE_OV) - 1;
+    memcpy(img + PRE_AC_OFF, PRELUDE_AC, pre_ac_len + 1);
+    memcpy(img + PRE_OV_OFF, PRELUDE_OV, pre_ov_len + 1);
 
     /* Fill hermes_ctx header (matches caves/hermes_cave.c offsets!) */
-    memcpy(img + 0x00, "DSCNGHB1", 8);
+    memcpy(img + 0x00, "DSCNGHB2", 8);
     put64(img + 0x08, cur_slot);
     put64(img + CTX_AC_DST_PTR, ac_dst);
+    put64(img + CTX_OV_DST_PTR, ov_dst);
 
     /* buf_vt[4] at 0x30 */
     put64(img + 0x30, cave + HB_SYM_DNG_BUF_DTOR);
@@ -394,13 +762,25 @@ int hermes_ui_install(pid_t shell_pid, uintptr_t gadget,
     /* pre_ac_buf (0x90) + pre_ac_sh (0xa8) */
     put64(img + 0x90, cave + 0x30);
     put64(img + 0x98, pre_ac_len);
-    put64(img + 0xa0, cave + pre_ac_off);
+    put64(img + 0xa0, cave + PRE_AC_OFF);
     put64(img + 0xa8, cave + 0x90);
     put64(img + 0xb0, cave + 0x50);
 
     /* url_str at 0xb8: libc++ SSO string "dng" */
     img[0xb8] = (uint8_t)(3u << 1);
     img[0xb9] = 'd'; img[0xba] = 'n'; img[0xbb] = 'g';
+
+    /* ov_buf (0x290) + ov_sh (0x2a8) */
+    put64(img + 0x290, cave + 0x30);
+    put64(img + 0x2a8, cave + 0x290);
+    put64(img + 0x2b0, cave + 0x50);
+
+    /* pre_ov_buf (0x2b8) + pre_ov_sh (0x2d0) */
+    put64(img + 0x2b8, cave + 0x30);
+    put64(img + 0x2c0, pre_ov_len);
+    put64(img + 0x2c8, cave + PRE_OV_OFF);
+    put64(img + 0x2d0, cave + 0x2b8);
+    put64(img + 0x2d8, cave + 0x50);
 
     if (r_write(shell_pid, cave, img, cave_sz) != 0) {
         free(img);
@@ -422,8 +802,10 @@ int hermes_ui_install(pid_t shell_pid, uintptr_t gadget,
 
     g_cave_addr = cave;
     g_ac_dst    = ac_dst;
-    slog("[hermes_ui] INSTALLED dynamic Hermes hook vslot=%#lx -> %#lx (chained=%#lx, ac_dst=%#lx)\n",
-         (unsigned long)vslot, (unsigned long)new_slot, (unsigned long)cur_slot, (unsigned long)ac_dst);
+    g_ov_dst    = ov_dst;
+    slog("[hermes_ui] INSTALLED dynamic Hermes hook vslot=%#lx -> %#lx (chained=%#lx, ac_dst=%#lx, ov_dst=%#lx)\n",
+         (unsigned long)vslot, (unsigned long)new_slot, (unsigned long)cur_slot,
+         (unsigned long)ac_dst, (unsigned long)ov_dst);
     return 0;
 }
 
@@ -498,8 +880,35 @@ void hermes_ui_poll(pid_t shell_pid, fn_remote_read_t r_read, fn_remote_write_t 
                         slog("[hermes_ui] WARN: patched NPXS40036 is %zu bytes, over the %u KiB buffer (hash=%s, src=%u) — injecting prelude only\n",
                              patched_len, AC_DST_CAP / 1024u, hstr, flen);
                     } else if (rc == 0) {
-                        add_skip_hash(shell_pid, r_read, r_write, shash);
-                        slog("[hermes_ui] skipped non-AC HBC (hash=%s, len=%u)\n", hstr, flen);
+                        int ov_rc = g_ov_dst ? hbc_patch_overlay(src, flen, &patched, &patched_len, msg, sizeof(msg)) : 0;
+                        if (ov_rc == 1 && patched && patched_len <= OV_DST_CAP) {
+                            int wr_ok = 1;
+                            for (size_t o = 0; o < patched_len; ) {
+                                size_t chunk = patched_len - o;
+                                if (chunk > 0x40000u) chunk = 0x40000u;
+                                if (r_write(shell_pid, g_ov_dst + o, patched + o, chunk) != 0) { wr_ok = 0; break; }
+                                o += chunk;
+                            }
+                            if (wr_ok) {
+                                uint64_t one = 1, dsz = (uint64_t)patched_len;
+                                uint32_t pv = OV_PATCH_VER;
+                                r_write(shell_pid, g_cave_addr + CTX_OV_PATCH_VER, &pv, 4);
+                                r_write(shell_pid, g_cave_addr + CTX_OV_HASH, shash, 20);
+                                r_write(shell_pid, g_cave_addr + CTX_OV_DST_SZ, &dsz, 8);
+                                r_write(shell_pid, g_cave_addr + CTX_OV_BUILT, &one, 8);
+                                reply = 5; /* OV READY */
+                                slog("[hermes_ui] DYNAMICALLY PATCHED NPXS40297 overlay (hash=%s, src=%u, %s)\n",
+                                     hstr, flen, msg);
+                            } else {
+                                slog("[hermes_ui] FAIL write patched NPXS40297 to ov_dst (hash=%s)\n", hstr);
+                            }
+                        } else if (ov_rc == -1) {
+                            slog("[hermes_ui] WARN: NPXS40297 overlay patch failed (hash=%s, len=%u): %s\n",
+                                 hstr, flen, msg);
+                        } else {
+                            add_skip_hash(shell_pid, r_read, r_write, shash);
+                            slog("[hermes_ui] skipped non-target HBC (hash=%s, len=%u)\n", hstr, flen);
+                        }
                     } else {
                         reply = 4; /* prelude-only fallback */
                         slog("[hermes_ui] WARN: NPXS40036 dynamic patch failed (hash=%s, len=%u): %s — injecting prelude only\n",

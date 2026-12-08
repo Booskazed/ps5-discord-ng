@@ -203,11 +203,12 @@ stream_ws_t *stream_ws_connect(const char *host, uint16_t port, const char *path
         "Host: %s\r\n"
         "Upgrade: websocket\r\n"
         "Connection: Upgrade\r\n"
+        "Origin: https://discord.com\r\n"
         "Sec-WebSocket-Key: %s\r\n"
         "Sec-WebSocket-Version: 13\r\n"
         "User-Agent: %s\r\n"
         "\r\n",
-        path && path[0] ? path : "/", host, key_b64, dng_ident_console_user_agent());
+        path && path[0] ? path : "/", host, key_b64, dng_ident_user_agent());
 
     if (ssl_write_all(ssl, (const uint8_t *)req, (size_t)rlen) != 0) {
         SSL_free(ssl); SSL_CTX_free(ctx); close(fd);

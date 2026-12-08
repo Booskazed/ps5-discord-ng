@@ -37,7 +37,7 @@ struct shared_holder {
 
 /* Exact offsets must match src/hermes_ui.c */
 struct hermes_ctx {
-    uint64_t magic;              /* 0x000: "DSCNGHB1" (kept for ps5-wh-widgets chaining) */
+    uint64_t magic;              /* 0x000: "DSCNGHB2" */
     uint64_t orig_eval;          /* 0x008: previous vtable slot 2 target */
     uint64_t ac_dst_ptr;         /* 0x010: pre-allocated 12 MB RW buffer for rebuilt AC HBC */
     uint64_t cnt_entered;        /* 0x018 */
@@ -57,15 +57,28 @@ struct hermes_ctx {
     uint8_t url_str[24];         /* 0x0b8: libc++ SSO string "dng" */
 
     /* Dynamic patch handshake + positive/negative sourceHash cache */
-    uint64_t req_status;         /* 0x0d0: 0=idle, 1=pending, 2=ready, 3=skip */
+    uint64_t req_status;         /* 0x0d0: 0=idle, 1=pending, 2=ac_ready, 3=skip, 4=ac_pre_only, 5=ov_ready */
     uint64_t req_src_ptr;        /* 0x0d8 */
     uint64_t req_src_sz;         /* 0x0e0 */
     uint64_t dyn_built;          /* 0x0e8: 1 if ac_dst holds patched NPXS40036 */
     uint64_t dyn_dst_sz;         /* 0x0f0 */
     uint8_t  dyn_hash[24];       /* 0x0f8: 20-byte sourceHash (+4 pad) */
-    uint32_t skip_count;         /* 0x110: number of cached non-AC hashes (<= SKIP_MAX) */
-    uint32_t pad0;               /* 0x114 */
-    uint8_t  skip_hashes[SKIP_MAX][20]; /* 0x118: 320 B */
+    uint32_t skip_count;         /* 0x110: number of cached non-target hashes (<= SKIP_MAX) */
+    uint32_t pad0;               /* 0x114: AC patcher version */
+    uint8_t  skip_hashes[SKIP_MAX][20]; /* 0x118: 320 B -> ends at 0x258 */
+
+    /* NPXS40297 (rnps-social-interaction-overlay) cache + buffers */
+    uint64_t ov_dst_ptr;         /* 0x258: pre-allocated 4 MB RW buffer for rebuilt overlay HBC */
+    uint64_t ov_built;           /* 0x260: 1 if ov_dst holds patched NPXS40297 */
+    uint64_t ov_dst_sz;          /* 0x268 */
+    uint8_t  ov_hash[24];        /* 0x270: 20-byte sourceHash (+4 pad) */
+    uint32_t ov_patch_ver;       /* 0x288 */
+    uint32_t ov_pad;             /* 0x28c */
+    struct jsi_buf_obj ov_buf;   /* 0x290 */
+    struct shared_holder ov_sh;  /* 0x2a8 */
+    struct jsi_buf_obj pre_ov_buf;  /* 0x2b8 */
+    struct shared_holder pre_ov_sh; /* 0x2d0 */
+    uint64_t cnt_swapped_ov;     /* 0x2e0 */
 };
 
 /* static: forces RIP-relative access. As a global (even hidden) the compiler went
@@ -130,6 +143,16 @@ void *hook_eval_js(void *sret, void *rt, const void *buf_holder, const void *url
                         return orig(sret, rt, (const void *)&g_ctx.ac_sh, url);
                     }
 
+                    /* 1b. Positive cache hit: already patched this NPXS40297 overlay revision */
+                    if (g_ctx.ov_built == 1 && hash_eq(shash, g_ctx.ov_hash)) {
+                        uint8_t tmp_sret[32];
+                        g_ctx.ov_buf.data = g_ctx.ov_dst_ptr;
+                        g_ctx.ov_buf.size = g_ctx.ov_dst_sz;
+                        orig(tmp_sret, rt, (const void *)&g_ctx.pre_ov_sh, (const void *)g_ctx.url_str);
+                        g_ctx.cnt_swapped_ov++;
+                        return orig(sret, rt, (const void *)&g_ctx.ov_sh, url);
+                    }
+
                     /* 2. Negative cache hit: known non-AC bundle (Welcome Hub, Control Center, etc.) */
                     uint32_t nskip = g_ctx.skip_count;
                     if (nskip > SKIP_MAX) nskip = SKIP_MAX;
@@ -163,6 +186,14 @@ void *hook_eval_js(void *sret, void *rt, const void *buf_holder, const void *url
                             orig(tmp_sret, rt, (const void *)&g_ctx.pre_ac_sh, (const void *)g_ctx.url_str);
                             g_ctx.cnt_swapped_ac++;
                             return orig(sret, rt, (const void *)&g_ctx.ac_sh, url);
+                        }
+                        if (st == 5 && g_ctx.ov_built == 1) {
+                            uint8_t tmp_sret[32];
+                            g_ctx.ov_buf.data = g_ctx.ov_dst_ptr;
+                            g_ctx.ov_buf.size = g_ctx.ov_dst_sz;
+                            orig(tmp_sret, rt, (const void *)&g_ctx.pre_ov_sh, (const void *)g_ctx.url_str);
+                            g_ctx.cnt_swapped_ov++;
+                            return orig(sret, rt, (const void *)&g_ctx.ov_sh, url);
                         }
                         if (st == 4) {
                             /* Prelude-only fallback: NPXS40036 patch failed/oversized,

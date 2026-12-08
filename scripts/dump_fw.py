@@ -46,6 +46,10 @@ AC_MIN_LEN = 0x200000   # 2 MB
 AC_MAX_LEN = 0x1400000  # 20 MB (13.20/13.60: ~7.9 MB)
 AC_NEEDLES = [b"RealTimeCommunicationCard", b"exit-party-cta-button", b"option-cta-button"]
 
+OV_MIN_LEN = 0x180000   # 1.5 MB
+OV_MAX_LEN = 0xa00000   # 10 MB (13.20: ~2.36 MB)
+OV_NEEDLES = [b"discord-speaker-list", b"ActiveSpeakersChannelWrapper", b"useSpeakerIndicatorSettings"]
+
 FTP_FILES = [
     ("/system_ex/common_ex/lib/Sce.Vsh.DiscordAccessor.dll.sprx", "system_ex/common_ex/lib/Sce.Vsh.DiscordAccessor.dll.sprx"),
     ("/system_ex/common_ex/lib/libmonosgen-2.0.sprx",             "system_ex/common_ex/lib/libmonosgen-2.0.sprx"),
@@ -160,17 +164,21 @@ def scan_hbc_hits(d, pid, start, end):
     return hits
 
 
-def dump_npxs40036(host, port):
+def dump_rnps_hbcs(host, port):
     d = PS5Dbg(host, port=port)
     try:
         fw = d.fw()
         pid = d.find_pid("SceShellUI")
-        print(f"[ps5debug] FW {fw // 100}.{fw % 100:02d}, SceShellUI pid={pid} — scanning for NPXS40036.hbc...")
+        print(f"[ps5debug] FW {fw // 100}.{fw % 100:02d}, SceShellUI pid={pid} — scanning for NPXS40036.hbc + NPXS40297.hbc...")
+        ac_data = None
+        ov_data = None
         for m in d.maps(pid):
+            if ac_data is not None and ov_data is not None:
+                break
             if not (m["prot"] & 1):
                 continue
             size = m["end"] - m["start"]
-            if size < AC_MIN_LEN or size > MAX_REGION:
+            if size < OV_MIN_LEN or size > MAX_REGION:
                 continue
             for hit in scan_hbc_hits(d, pid, m["start"], m["end"]):
                 if hit + FLEN_OFF + 4 > m["end"]:
@@ -178,18 +186,27 @@ def dump_npxs40036(host, port):
                 hdr = d.read(pid, hit, FLEN_OFF + 4)
                 ver = struct.unpack("<I", hdr[8:12])[0]
                 flen = struct.unpack("<I", hdr[FLEN_OFF:FLEN_OFF + 4])[0]
-                if ver != HBC_VER or not (AC_MIN_LEN <= flen <= AC_MAX_LEN) or hit + flen > m["end"]:
+                if ver != HBC_VER or hit + flen > m["end"]:
                     continue
-                if all(d.scan_aob_multi(pid, hit, flen, AC_NEEDLES)):
+                if ac_data is None and AC_MIN_LEN <= flen <= AC_MAX_LEN and all(d.scan_aob_multi(pid, hit, flen, AC_NEEDLES)):
                     print(f"[ps5debug] Found NPXS40036.hbc @ {hit:#x} ({flen:,} B); reading...")
                     data = read_all(d, pid, hit, flen)
                     if len(data) != flen or data[:8] != HBC_MAGIC:
-                        raise DbgError("read-back mismatch")
+                        raise DbgError("read-back mismatch (NPXS40036)")
                     if b"__dngVcInit" in data:
-                        print("[ps5debug] Skipping already-patched copy...")
+                        print("[ps5debug] Skipping already-patched NPXS40036 copy...")
                         continue
-                    return fw, data
-        return fw, None
+                    ac_data = data
+                elif ov_data is None and OV_MIN_LEN <= flen <= OV_MAX_LEN and all(d.scan_aob_multi(pid, hit, flen, OV_NEEDLES)):
+                    print(f"[ps5debug] Found NPXS40297.hbc @ {hit:#x} ({flen:,} B); reading...")
+                    data = read_all(d, pid, hit, flen)
+                    if len(data) != flen or data[:8] != HBC_MAGIC:
+                        raise DbgError("read-back mismatch (NPXS40297)")
+                    if b"__dngOvInit" in data:
+                        print("[ps5debug] Skipping already-patched NPXS40297 copy...")
+                        continue
+                    ov_data = data
+        return fw, ac_data, ov_data
     finally:
         d.close()
 
@@ -250,13 +267,17 @@ def main():
 
     fw_num = 0
     ac_data = None
+    ov_data = None
     try:
-        fw_num, ac_data = dump_npxs40036(args.host, args.dbg_port)
+        fw_num, ac_data, ov_data = dump_rnps_hbcs(args.host, args.dbg_port)
         if ac_data is None:
             print("[ps5debug] WARN: NPXS40036.hbc not found in SceShellUI memory. "
                   "Press the PS button -> open a Party / Action Card once, then re-run.", file=sys.stderr)
+        if ov_data is None:
+            print("[ps5debug] INFO: NPXS40297.hbc (overlay) not in SceShellUI memory "
+                  "(only loaded after joining a VC with overlay enabled or launching pssocialinteraction:main).", file=sys.stderr)
     except Exception as e:
-        print(f"[ps5debug] WARN: could not dump NPXS40036.hbc ({e})", file=sys.stderr)
+        print(f"[ps5debug] WARN: could not dump RNPS HBCs ({e})", file=sys.stderr)
 
     ftp_res = {}
     if not args.hbc_only:
@@ -285,6 +306,10 @@ def main():
             sha = hashlib.sha256(ac_data).hexdigest()[:12]
             print(f"[hbc] {'NPXS40036.hbc':36s} {len(ac_data):>10,} B  sha256={sha}  OK (decrypted HBC v89)")
             ok_count += 1
+        if ov_data:
+            zf.writestr(f"{fw_str}/rnps/NPXS40297.hbc", ov_data)
+            sha = hashlib.sha256(ov_data).hexdigest()[:12]
+            print(f"[hbc] {'NPXS40297.hbc':36s} {len(ov_data):>10,} B  sha256={sha}  OK (decrypted HBC v89)")
 
     target_count = 1 if args.hbc_only else 6
     print("\n--- Summary ---")

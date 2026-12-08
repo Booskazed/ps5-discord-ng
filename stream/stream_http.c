@@ -82,6 +82,20 @@ static const char INDEX_HTML[] =
 "<button id='btnGo' class='b-go' onclick='startStream()'>Go Live</button>"
 "<button id='btnStop' class='b-stop' onclick='stopStream()'>Stop</button>"
 "</div>"
+"<div class='box' style='margin-top:14px'>"
+"<div class='k' style='margin-bottom:8px'>VOICE OVERLAY (PS5 SCREEN)</div>"
+"<div style='display:flex;gap:10px;align-items:center;flex-wrap:wrap'>"
+"<label style='display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer'><input type='checkbox' id='ovEn' checked onchange='saveOv()'> Enabled</label>"
+"<label style='display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer'><input type='checkbox' id='ovSelf' checked onchange='saveOv()'> Show myself</label>"
+"<label style='display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer'><input type='checkbox' id='ovChat' checked onchange='saveOv()'> Chat popups</label>"
+"</div>"
+"<select id='ovPos' onchange='saveOv()' style='margin-top:8px;margin-bottom:0'>"
+"<option value='topRight' selected>Top Right</option>"
+"<option value='topLeft'>Top Left</option>"
+"<option value='bottomRight'>Bottom Right</option>"
+"<option value='bottomLeft'>Bottom Left</option>"
+"</select>"
+"</div>"
 "<div id='err' class='err'></div>"
 "<div style='margin-top:16px;display:flex;justify-content:space-between;align-items:center;font-size:12px;color:#72767d'>"
 "<span>ps5-discord-ng " DNG_VERSION_FULL "</span>"
@@ -144,8 +158,53 @@ static const char INDEX_HTML[] =
 "const [w,h,f,b]=document.getElementById('preset').value.split('x');"
 "await fetch('/api/start?w='+w+'&h='+h+'&fps='+f+'&bps='+b,{method:'POST'});refresh();}"
 "async function stopStream(){await fetch('/api/stop',{method:'POST'});refresh();}"
-"const timer=setInterval(refresh,1500);refresh();"
+"async function loadOv(){"
+"try{const r=await fetch('/api/overlay');if(!r.ok)return;const o=await r.json();"
+"document.getElementById('ovEn').checked=!!o.enabled;"
+"document.getElementById('ovSelf').checked=!!o.show_self;"
+"document.getElementById('ovChat').checked=(o.chat_toasts!==false);"
+"if(o.pos)document.getElementById('ovPos').value=o.pos;}catch(e){}}"
+"async function saveOv(){"
+"const en=document.getElementById('ovEn').checked?1:0;"
+"const sl=document.getElementById('ovSelf').checked?1:0;"
+"const ch=document.getElementById('ovChat').checked?1:0;"
+"const pos=document.getElementById('ovPos').value;"
+"await fetch('/api/overlay?enabled='+en+'&self='+sl+'&chat='+ch+'&pos='+encodeURIComponent(pos),{method:'POST'});}"
+"const timer=setInterval(refresh,1500);refresh();loadOv();"
 "</script></body></html>";
+
+static int g_ov_loaded = 0;
+static int g_ov_enabled = 1;
+static int g_ov_show_self = 1;
+static int g_ov_chat = 1;
+static char g_ov_pos[16] = "topRight";
+
+static void ov_load_cfg(void) {
+    if (g_ov_loaded) return;
+    g_ov_loaded = 1;
+    FILE *fp = fopen("/data/discord-ng/overlay.cfg", "r");
+    if (!fp) return;
+    int en = 1, sl = 1, ch = 1;
+    char pos[16] = "topRight";
+    int n = fscanf(fp, "%d %d %15s %d", &en, &sl, pos, &ch);
+    if (n >= 2) {
+        g_ov_enabled = en ? 1 : 0;
+        g_ov_show_self = sl ? 1 : 0;
+        if (n >= 4) g_ov_chat = ch ? 1 : 0;
+        if (strcmp(pos, "topRight") == 0 || strcmp(pos, "topLeft") == 0 ||
+            strcmp(pos, "bottomRight") == 0 || strcmp(pos, "bottomLeft") == 0) {
+            snprintf(g_ov_pos, sizeof(g_ov_pos), "%s", pos);
+        }
+    }
+    fclose(fp);
+}
+
+static void ov_save_cfg(void) {
+    FILE *fp = fopen("/data/discord-ng/overlay.cfg", "w");
+    if (!fp) return;
+    fprintf(fp, "%d %d %s %d\n", g_ov_enabled, g_ov_show_self, g_ov_pos, g_ov_chat);
+    fclose(fp);
+}
 
 static void send_http(int fd, int code, const char *ctype, const char *body, size_t blen) {
     char hdr[320];
@@ -350,6 +409,39 @@ static void handle_client(int cfd) {
         parse_qstr(path, "err", err, sizeof(err));
         stream_gw_ack_vc_cmd(seq, ok, err);
         send_http(cfd, 200, "application/json", "{\"ok\":true}", 11);
+    } else if (strncmp(path, "/api/overlay", 12) == 0 && (path[12] == '\0' || path[12] == '?')) {
+        ov_load_cfg();
+        if (strcmp(method, "POST") == 0 && path[12] == '?') {
+            if (strstr(path, "enabled=")) g_ov_enabled = parse_qparam(path, "enabled", 1) ? 1 : 0;
+            if (strstr(path, "self="))    g_ov_show_self = parse_qparam(path, "self", 1) ? 1 : 0;
+            if (strstr(path, "chat="))    g_ov_chat = parse_qparam(path, "chat", 1) ? 1 : 0;
+            char pbuf[24] = {0};
+            parse_qstr(path, "pos", pbuf, sizeof(pbuf));
+            if (pbuf[0]) {
+                if (strcmp(pbuf, "topRight") == 0 || strcmp(pbuf, "topLeft") == 0 ||
+                    strcmp(pbuf, "bottomRight") == 0 || strcmp(pbuf, "bottomLeft") == 0) {
+                    snprintf(g_ov_pos, sizeof(g_ov_pos), "%s", pbuf);
+                }
+            }
+            ov_save_cfg();
+        }
+        stream_status_t st;
+        stream_gw_get_status(&st);
+        int in_game = (st.game_title_id[0] != '\0');
+        int ov_sup = (access("/system_ex/rnps/apps/NPXS40297/manifest.json", F_OK) == 0);
+        char msgs[2048] = "[]";
+        if (g_ov_chat) stream_gw_get_chat_toasts_json(msgs, sizeof(msgs));
+        char resp[2560];
+        int rlen = snprintf(resp, sizeof(resp),
+            "{\"supported\":%s,\"enabled\":%s,\"pos\":\"%s\",\"show_self\":%s,\"chat_toasts\":%s,"
+            "\"in_game\":%s,\"idle_opacity\":0.45,\"other_idle_opacity\":0.58,\"talk_opacity\":0.95,"
+            "\"stream_state\":\"%s\",\"stream_paused\":%s,\"viewer_count\":%u,\"messages\":%s}",
+            ov_sup ? "true" : "false",
+            g_ov_enabled ? "true" : "false", g_ov_pos,
+            g_ov_show_self ? "true" : "false", g_ov_chat ? "true" : "false",
+            in_game ? "true" : "false",
+            state_str(st.state), st.paused ? "true" : "false", st.viewer_count, msgs);
+        send_http(cfd, 200, "application/json", resp, (size_t)rlen);
     } else if (strcmp(method, "POST") == 0 && strcmp(path, "/api/logout") == 0) {
         /* The custom header makes browsers preflight cross-site requests, which this
          * server never approves, so another web page can't sign the user out. */
