@@ -93,7 +93,7 @@ static const char SETUP_HTML[] =
 "document.getElementById('qrbox').style.display='none';document.getElementById('openapp').style.display='none';"
 "document.getElementById('capbox').style.display='none';"
 "await fetch('/api/qr/start',{method:'POST'});}"
-"async function poll(){try{const r=await fetch('/api/qr/status');const d=await r.json();"
+"async function poll(){try{const r=await fetch('/api/qr/status');if(r.status===404){location.reload();return;}const d=await r.json();"
 "const st=document.getElementById('status');"
 "if(d.state!==7)document.getElementById('capbox').style.display='none';"
 "if(d.state===7){st.style.color='';st.textContent='Discord wants to check you are human. Solve the CAPTCHA below.';"
@@ -185,19 +185,20 @@ int setup_http_run(struct vault_creds *out_creds) {
     ps5_notify("Discord NG %s: Open http://%s:%d to sign in", DNG_VERSION, ip, bound_port);
     fprintf(stderr, "[discord-ng] setup server listening on http://%s:%d\n", ip, bound_port);
 
-    int done = 0;
+    int done = 0, saved = 0, grace_ticks = 0;
     while (!done) {
         /* Check if QR auth completed asynchronously */
-        struct ra_snapshot snap;
-        remote_auth_get_status(&snap);
-        if (snap.state == RA_SUCCESS) {
-            vault_zero(out_creds);
-            out_creds->raw_mode = 1;
-            if (remote_auth_take_result(out_creds->token, sizeof(out_creds->token),
-                                        out_creds->username, sizeof(out_creds->username)) == 0) {
-                vault_save(out_creds);
-                done = 1;
-                /* Give browser 1.5s to receive state=4 on its next poll */
+        if (!saved) {
+            struct ra_snapshot snap;
+            remote_auth_get_status(&snap);
+            if (snap.state == RA_SUCCESS) {
+                vault_zero(out_creds);
+                out_creds->raw_mode = 1;
+                if (remote_auth_take_result(out_creds->token, sizeof(out_creds->token),
+                                            out_creds->username, sizeof(out_creds->username)) == 0) {
+                    vault_save(out_creds);
+                    saved = 1;
+                }
             }
         }
 
@@ -205,7 +206,11 @@ int setup_http_run(struct vault_creds *out_creds) {
         FD_ZERO(&rfds);
         FD_SET(srv, &rfds);
         struct timeval tv = { .tv_sec = 0, .tv_usec = 300000 };
-        if (select(srv + 1, &rfds, NULL, NULL, &tv) <= 0) continue;
+        if (select(srv + 1, &rfds, NULL, NULL, &tv) <= 0) {
+            /* Give the browser up to ~2.1s to receive state=4 on its next 1s poll */
+            if (saved && ++grace_ticks >= 7) done = 1;
+            continue;
+        }
 
         int cli = accept(srv, NULL, NULL);
         if (cli < 0) continue;
@@ -241,6 +246,7 @@ int setup_http_run(struct vault_creds *out_creds) {
                 "{\"state\":%d,\"qr_url\":\"%s\",\"username\":\"%s\",\"error\":\"%s\"}",
                 (int)s.state, q_esc, u_esc, e_esc);
             send_http(cli, "200 OK", "application/json", resp);
+            if (saved && s.state == RA_SUCCESS) done = 1;
         } else if (strncmp(req, "GET /api/qr/captcha", 19) == 0) {
             static char sitekey[64], rqdata[8192], sk_esc[128], rq_esc[16384], resp[16640];
             if (remote_auth_get_captcha(sitekey, sizeof(sitekey), rqdata, sizeof(rqdata)) == 0) {
