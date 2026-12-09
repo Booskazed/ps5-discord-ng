@@ -442,6 +442,15 @@ static void handle_client(int cfd) {
             in_game ? "true" : "false",
             state_str(st.state), st.paused ? "true" : "false", st.viewer_count, msgs);
         send_http(cfd, 200, "application/json", resp, (size_t)rlen);
+    } else if (strncmp(path, "/api/diag", 9) == 0) {
+        /* Read-only Game Base connectivity probe: the injected JS posts short
+         * strings here (native-module keys, DiscordAccessor getter results) so
+         * they land in discord-ng.log for offline analysis. No state change. */
+        char d[224] = {0};
+        parse_qstr(path, "d", d, sizeof(d));
+        for (char *p = d; *p; p++) if ((unsigned char)*p < 0x20) *p = ' ';
+        slog("[http] DIAG %s\n", d);
+        send_http(cfd, 200, "application/json", "{\"ok\":true}", 11);
     } else if (strcmp(method, "POST") == 0 && strcmp(path, "/api/logout") == 0) {
         /* The custom header makes browsers preflight cross-site requests, which this
          * server never approves, so another web page can't sign the user out. */
