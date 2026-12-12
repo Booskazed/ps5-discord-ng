@@ -1,0 +1,65 @@
+name: build
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - "fix/**"
+      - "ci/**"
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - llvm: 20
+            nojt: 1
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install toolchain + ps5-payload-sdk
+        run: |
+          set -euxo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            bash wget unzip socat lsb-release software-properties-common gnupg \
+            cmake meson ninja-build pkg-config python3 python3-pyelftools git ca-certificates
+          # clang 18 makes caves/discord_cave.c too big for its 6144-byte slot (main.c static assert);
+          # clang 20/21 put an absolute jump table in it (rejected by build_caves.sh).
+          V=${{ matrix.llvm }}
+          wget -q https://apt.llvm.org/llvm.sh
+          sudo bash llvm.sh $V
+          sudo ln -sf /usr/bin/ld.lld-$V /usr/local/bin/ld.lld
+          sudo ln -sf /usr/bin/llvm-objcopy-$V /usr/local/bin/llvm-objcopy
+          sudo ln -sf /usr/bin/llvm-nm-$V /usr/local/bin/llvm-nm
+          clang-$V --version
+          if [ "${{ matrix.nojt }}" = 1 ]; then sed -i 's/-fno-stack-protector /-fno-stack-protector -fno-jump-tables /' caves/build_caves.sh; fi
+          wget -q https://github.com/ps5-payload-dev/sdk/releases/latest/download/ps5-payload-sdk.zip
+          sudo unzip -q -o ps5-payload-sdk.zip -d /opt
+          PROSPERO_CLANG="$(find /opt -type f -name prospero-clang | head -1)"
+          test -n "$PROSPERO_CLANG"
+          SDK="$(dirname "$(dirname "$PROSPERO_CLANG")")"
+          echo "ps5-payload-sdk at: $SDK"
+          ls "$SDK/bin" | head -40
+          echo "PS5_PAYLOAD_SDK=$SDK" >> "$GITHUB_ENV"
+          echo "LLVM_CONFIG=$(command -v llvm-config-${{ matrix.llvm }})" >> "$GITHUB_ENV"
+          echo "$SDK/bin" >> "$GITHUB_PATH"
+
+      - name: Build DAVE / BoringSSL / mlspp / opus prefix
+        run: bash probes/build_dave_test.sh
+
+      - name: Build ps5-discord-ng.elf
+        run: bash src/build_payload.sh
+
+      - name: Show result
+        run: ls -lh out/ && file out/ps5-discord-ng.elf || true
+
+      - name: Upload payload
+        uses: actions/upload-artifact@v4
+        with:
+          name: ps5-discord-ng-elf-llvm${{ matrix.llvm }}
+          path: out/ps5-discord-ng.elf
+          if-no-files-found: error
