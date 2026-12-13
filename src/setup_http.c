@@ -14,6 +14,7 @@
 #include "setup_http.h"
 #include "vault.h"
 #include "version.h"
+#include "web_setup.h"
 
 typedef struct notify_request { char u[45]; char message[3075]; } notify_request_t;
 int sceKernelSendNotificationRequest(int, notify_request_t *, size_t, int);
@@ -42,80 +43,6 @@ static void get_lan_ip(char *out, size_t cap) {
     }
     freeifaddrs(ifa);
 }
-
-static const char SETUP_HTML[] =
-"<!doctype html><html><head><meta charset='utf-8'>"
-"<meta name='viewport' content='width=device-width,initial-scale=1'>"
-"<title>PS5 Discord NG Setup</title>"
-"<style>"
-"body{margin:0;background:#1e1f22;color:#f2f3f5;font-family:-apple-system,Segoe UI,Roboto,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh}"
-".card{background:#2b2d31;border-radius:12px;padding:28px;max-width:400px;width:90%;box-shadow:0 8px 30px rgba(0,0,0,.45);text-align:center}"
-"h1{margin:0 0 8px;font-size:22px}p{color:#b5bac1;font-size:14px;line-height:1.45}"
-"#qrbox{background:#fff;border-radius:10px;padding:12px;display:inline-block;margin:14px auto;min-width:220px;min-height:220px}"
-"#qrbox img{display:block;width:220px;height:220px}"
-".btn{display:inline-block;background:#5865f2;color:#fff;border:0;border-radius:6px;padding:10px 18px;font-size:14px;font-weight:600;cursor:pointer;text-decoration:none;margin:6px 4px}"
-".btn:hover{background:#4752c4}.btn.sec{background:#4e5058}.btn:disabled{opacity:.45;cursor:not-allowed}"
-"#status{margin:12px 0;font-weight:600;color:#dbdee1}"
-"details{margin-top:18px;text-align:left;border-top:1px solid #3f4147;padding-top:12px}"
-"summary{cursor:pointer;color:#949ba4;font-size:13px}"
-"input{width:100%;box-sizing:border-box;background:#1e1f22;color:#f2f3f5;border:1px solid #3f4147;border-radius:6px;padding:10px;margin:8px 0;font-size:13px}"
-"</style></head><body><div class='card'>"
-"<h1>PS5 Discord NG</h1>"
-"<p>Sign in with the Discord app. Your token is encrypted on-console and this setup page closes automatically.</p>"
-"<div id='status'>Connecting to Discord...</div>"
-"<div id='capbox' style='display:none;margin:12px auto'><div id='hc' style='display:inline-block'></div></div>"
-"<div id='qrbox' style='display:none'><img id='qrimg' alt='Discord QR'></div><br>"
-"<a id='openapp' class='btn' style='display:none' target='_blank'>Open in Discord App</a>"
-"<button class='btn sec' onclick='startQR()'>Refresh QR</button>"
-"<details><summary>Or paste token manually</summary>"
-"<div style='background:rgba(242,63,67,.12);border:1px solid #f23f43;border-radius:8px;padding:10px 12px;margin:10px 0'>"
-"<p style='color:#f23f43;font-weight:700;margin:0 0 6px'>Pasting a token can get your Discord account disabled.</p>"
-"<p style='margin:0'>A token copied from a browser is that browser's login. When the console uses it too, Discord can treat it as stolen and lock the account. "
-"Use the QR code instead. Only paste a token if QR sign-in keeps failing.</p></div>"
-"<label style='display:flex;gap:8px;align-items:flex-start;font-size:13px;color:#dbdee1;margin:8px 0'>"
-"<input id='ack' type='checkbox' style='width:auto;margin:2px 0 0' onchange='document.getElementById(\"savetok\").disabled=!this.checked'>"
-"I understand my Discord account may be disabled</label>"
-"<input id='tok' type='password' placeholder='Discord user token'>"
-"<button id='savetok' class='btn' onclick='saveManual()' disabled>Save Token</button>"
-"</details><p style='margin-top:14px;font-size:11px;color:#72767d'>ps5-discord-ng " DNG_VERSION_FULL "</p></div><script>"
-"let lastUrl='',capKey='',capSent=false,hcLoad=null;"
-"function loadHC(){if(!hcLoad)hcLoad=new Promise((ok,bad)=>{window.hcOnload=ok;const s=document.createElement('script');"
-"s.src='https://js.hcaptcha.com/1/api.js?render=explicit&onload=hcOnload&recaptchacompat=off';s.async=true;"
-"s.onerror=()=>{hcLoad=null;bad();};document.head.appendChild(s);});return hcLoad;}"
-"async function showCaptcha(st){const r=await fetch('/api/qr/captcha');if(!r.ok)return;const c=await r.json();"
-"const k=c.sitekey+'|'+c.rqdata;if(k===capKey)return;capKey=k;capSent=false;"
-"const box=document.getElementById('capbox');box.innerHTML=\"<div id='hc' style='display:inline-block'></div>\";box.style.display='block';"
-"try{await loadHC();}catch(e){st.textContent='Could not load the CAPTCHA. Check your connection, then click Refresh QR.';return;}"
-"const id=hcaptcha.render('hc',{sitekey:c.sitekey,theme:'dark',callback:async t=>{capSent=true;box.style.display='none';"
-"st.textContent='Checking CAPTCHA with Discord...';await fetch('/api/qr/captcha',{method:'POST',body:t});}});"
-"if(c.rqdata)hcaptcha.setData(id,{rqdata:c.rqdata});}"
-"async function startQR(){lastUrl='';capKey='';capSent=false;document.getElementById('status').textContent='Connecting to Discord...';"
-"document.getElementById('qrbox').style.display='none';document.getElementById('openapp').style.display='none';"
-"document.getElementById('capbox').style.display='none';"
-"await fetch('/api/qr/start',{method:'POST'});}"
-"function waitPanel(){setTimeout(async()=>{try{const r=await fetch('/api/status');if(r.ok){location.reload();return;}}catch(e){}waitPanel();},1000);}"
-"async function poll(){try{const r=await fetch('/api/qr/status');if(r.status===404){location.reload();return;}const d=await r.json();"
-"const st=document.getElementById('status');"
-"if(d.state!==7)document.getElementById('capbox').style.display='none';"
-"if(d.state===7){st.style.color='';st.textContent='Discord wants to check you are human. Solve the CAPTCHA below.';"
-"document.getElementById('qrbox').style.display='none';document.getElementById('openapp').style.display='none';showCaptcha(st);}"
-"else if(d.state===3&&capSent){st.textContent='Checking CAPTCHA with Discord...';}"
-"else if(d.state===1){st.textContent='Generating RSA-2048 key & connecting...';}"
-"else if(d.state===2){st.textContent='Scan with Discord mobile app (or tap Open below)';"
-"if(d.qr_url&&d.qr_url!==lastUrl){lastUrl=d.qr_url;"
-"document.getElementById('qrimg').src='/api/qr.svg?t='+Date.now();"
-"document.getElementById('qrbox').style.display='inline-block';"
-"const a=document.getElementById('openapp');a.href=d.qr_url;a.style.display='inline-block';}}"
-"else if(d.state===3){st.textContent='Scanned as '+d.username+' — tap Log In on your phone!';}"
-"else if(d.state===4){st.style.color='#23a559';st.textContent='Signed in! Opening Go Live panel...';waitPanel();return;}"
-"else if(d.state===5){st.style.color='#f23f43';st.textContent='Error: '+d.error;}"
-"else if(d.state===6){st.textContent='Cancelled on phone — click Refresh QR.';}"
-"}catch(e){} setTimeout(poll,1000);}"
-"async function saveManual(){const t=document.getElementById('tok').value.trim();if(!t||!document.getElementById('ack').checked)return;"
-"const r=await fetch('/api/manual',{method:'POST',body:t});"
-"if(r.ok){const st=document.getElementById('status');st.style.color='#23a559';st.textContent='Saved! Opening Go Live panel...';waitPanel();}}"
-"poll();"
-"</script></body></html>";
 
 static void send_http(int fd, const char *status, const char *ctype, const char *body) {
     char hdr[256];
@@ -222,7 +149,7 @@ int setup_http_run(struct vault_creds *out_creds) {
         if (read_request(cli, req, sizeof(req)) <= 0) { close(cli); continue; }
 
         if (strncmp(req, "GET / ", 6) == 0 || strncmp(req, "GET /index.html", 15) == 0) {
-            send_http(cli, "200 OK", "text/html; charset=utf-8", SETUP_HTML);
+            send_http(cli, "200 OK", "text/html; charset=utf-8", WEB_SETUP_HTML);
         } else if (strncmp(req, "POST /api/qr/start", 18) == 0) {
             remote_auth_start();
             send_http(cli, "200 OK", "application/json", "{\"ok\":true}");

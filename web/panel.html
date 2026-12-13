@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>Discord NG</title>
+<style>
+:root{
+  --bg:#111214;--surface:#1b1c1f;--raised:#232428;--line:#2e3035;--text:#f2f3f5;--muted:#a3a7ae;--faint:#6d7079;
+  --accent:#5865f2;--accent-hi:#6d78f5;--on-accent:#fff;--live:#f23f43;--ok:#23a55a;--warn:#f0b232;
+  --shadow:0 1px 0 rgba(255,255,255,.03) inset,0 10px 30px rgba(0,0,0,.35);
+}
+@media (prefers-color-scheme:light){:root{
+  --bg:#eef0f3;--surface:#fff;--raised:#f4f5f7;--line:#e1e3e8;--text:#17181b;--muted:#5c606a;--faint:#8b8f98;
+  --shadow:0 1px 2px rgba(16,18,24,.06),0 8px 24px rgba(16,18,24,.06);
+}}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;-webkit-font-smoothing:antialiased}
+.wrap{max-width:600px;margin:0 auto;padding:20px 16px 40px}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:4px 2px 18px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:17px;letter-spacing:-.01em}
+.mark{width:32px;height:32px;border-radius:9px;background:var(--accent);display:grid;place-items:center;color:#fff}
+.account{display:flex;align-items:center;gap:8px;min-width:0;padding:5px 12px 5px 5px;border-radius:99px;background:var(--surface);border:1px solid var(--line);font-size:13px;color:var(--muted)}
+.avatar{width:24px;height:24px;border-radius:50%;background:var(--raised);display:grid;place-items:center;font-weight:700;font-size:12px;color:var(--text);flex:none}
+.account span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:160px}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:20px;margin-bottom:14px;box-shadow:var(--shadow)}
+.card h2{margin:0 0 14px;font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--faint)}
+.state{display:flex;align-items:center;gap:12px}
+.dot{width:12px;height:12px;border-radius:50%;background:var(--faint);flex:none;box-shadow:0 0 0 4px color-mix(in srgb,var(--faint) 22%,transparent)}
+.s-live .dot{background:var(--live);box-shadow:0 0 0 4px color-mix(in srgb,var(--live) 25%,transparent);animation:pulse 1.6s ease-in-out infinite}
+.s-connecting .dot{background:var(--warn);box-shadow:0 0 0 4px color-mix(in srgb,var(--warn) 25%,transparent)}
+.s-paused .dot{background:var(--accent);box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 25%,transparent)}
+.s-ready .dot{background:var(--ok);box-shadow:0 0 0 4px color-mix(in srgb,var(--ok) 22%,transparent)}
+.s-error .dot{background:var(--live)}
+@keyframes pulse{50%{box-shadow:0 0 0 8px color-mix(in srgb,var(--live) 8%,transparent)}}
+.state-title{font-size:22px;font-weight:700;letter-spacing:-.02em}
+.state-sub{color:var(--muted);font-size:14px;margin-top:1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:16px 0 4px}
+.stat{background:var(--raised);border-radius:10px;padding:9px 10px}
+.stat b{display:block;font-size:17px;font-variant-numeric:tabular-nums;letter-spacing:-.01em}
+.stat small{color:var(--faint);font-size:11px;text-transform:uppercase;letter-spacing:.06em}
+.e2ee{display:inline-flex;align-items:center;gap:6px;margin-top:10px;font-size:12px;color:var(--ok)}
+.field{margin-top:16px}
+.field label.lbl{display:block;font-size:13px;color:var(--muted);margin-bottom:6px}
+select{width:100%;appearance:none;-webkit-appearance:none;background:var(--raised) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%23a3a7ae' stroke-width='1.6'/%3E%3C/svg%3E") no-repeat right 14px center;color:var(--text);border:1px solid var(--line);border-radius:10px;padding:11px 38px 11px 12px;font:inherit;font-size:14px}
+select:focus,button:focus-visible,.switch input:focus-visible+i{outline:2px solid var(--accent);outline-offset:2px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;border:0;border-radius:10px;padding:12px 16px;font:inherit;font-weight:600;font-size:15px;cursor:pointer;transition:background .15s,opacity .15s,transform .05s}
+.btn:active{transform:translateY(1px)}
+.btn:disabled{opacity:.4;cursor:not-allowed;transform:none}
+.btn-primary{background:var(--accent);color:var(--on-accent)}.btn-primary:hover:not(:disabled){background:var(--accent-hi)}
+.btn-danger{background:var(--live);color:#fff}
+.btn-quiet{background:var(--raised);color:var(--text);border:1px solid var(--line)}
+.btn-wide{width:100%;margin-top:18px;padding:14px 16px;font-size:16px}
+.row{display:flex;gap:10px}.row>*{flex:1;min-width:0}
+.toggle{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;padding:12px 0;border-top:1px solid var(--line);cursor:pointer}
+.toggle:first-of-type{border-top:0}
+.toggle .t{font-size:14px;font-weight:600}.toggle .d{font-size:13px;color:var(--muted);margin-top:1px}
+.switch{position:relative;flex:none;margin-top:2px}
+.switch input{position:absolute;opacity:0;width:0;height:0}
+.switch i{display:block;width:40px;height:24px;border-radius:99px;background:var(--line);transition:background .15s;position:relative}
+.switch i:after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff;transition:transform .15s;box-shadow:0 1px 2px rgba(0,0,0,.3)}
+.switch input:checked+i{background:var(--accent)}.switch input:checked+i:after{transform:translateX(16px)}
+.channel{display:flex;align-items:center;gap:10px;padding:12px;border-radius:10px;background:var(--raised);margin-bottom:12px;font-size:14px}
+.channel svg{flex:none;color:var(--muted)}
+.channel b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hint{margin-top:10px;font-size:13px;color:var(--warn)}
+.corners{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:6px}
+.corner{position:relative;height:54px;border-radius:10px;border:1px solid var(--line);background:var(--raised);cursor:pointer;color:var(--muted);font:inherit;font-size:12px}
+.corner:before{content:"";position:absolute;width:22px;height:12px;border-radius:3px;background:var(--faint)}
+.corner[data-pos=topLeft]:before{top:8px;left:8px}.corner[data-pos=topRight]:before{top:8px;right:8px}
+.corner[data-pos=bottomLeft]:before{bottom:8px;left:8px}.corner[data-pos=bottomRight]:before{bottom:8px;right:8px}
+.corner[aria-pressed=true]{border-color:var(--accent);color:var(--text);background:color-mix(in srgb,var(--accent) 12%,var(--raised))}
+.corner[aria-pressed=true]:before{background:var(--accent)}
+.corner span{position:absolute;left:0;right:0;top:50%;transform:translateY(-50%)}
+.muted{color:var(--muted);font-size:14px}
+.alert{display:none;margin-bottom:14px;padding:11px 14px;border-radius:10px;background:color-mix(in srgb,var(--live) 14%,transparent);color:var(--text);border:1px solid color-mix(in srgb,var(--live) 45%,transparent);font-size:14px}
+details{margin-top:4px}
+summary{cursor:pointer;color:var(--muted);font-size:13px;list-style:none;padding:6px 2px}
+summary::-webkit-details-marker{display:none}
+summary:before{content:"\25B8  "}details[open] summary:before{content:"\25BE  "}
+dl{display:grid;grid-template-columns:auto 1fr;gap:6px 16px;margin:8px 2px 0;font-size:13px}
+dt{color:var(--faint)}dd{margin:0;text-align:right;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+footer{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:22px 2px 0;font-size:12px;color:var(--faint)}
+footer a,.link{color:var(--muted);text-decoration:none;background:none;border:0;padding:0;font:inherit;cursor:pointer}
+footer a:hover,.link:hover{color:var(--text)}
+.link.danger:hover{color:var(--live)}
+.links{display:flex;gap:16px}
+.hidden{display:none!important}
+.center{text-align:center;padding:40px 20px}
+@media (max-width:440px){.stats{grid-template-columns:repeat(2,1fr)}.state-title{font-size:20px}}
+</style>
+</head>
+<body>
+<div class="wrap" id="app">
+  <header>
+    <div class="brand">
+      <div class="mark" aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4.9 19.1a10 10 0 0 1 0-14.2M19.1 4.9a10 10 0 0 1 0 14.2M8.5 15.5a5 5 0 0 1 0-7M15.5 8.5a5 5 0 0 1 0 7"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/></svg></div>
+      Discord NG
+    </div>
+    <div class="account"><div class="avatar" id="avatar">?</div><span id="user">Connecting…</span></div>
+  </header>
+
+  <div class="alert" id="err" role="alert"></div>
+
+  <section class="card" id="live">
+    <h2>Go Live</h2>
+    <div class="state" id="state">
+      <div class="dot"></div>
+      <div style="min-width:0">
+        <div class="state-title" id="stateTitle">Connecting…</div>
+        <div class="state-sub" id="stateSub">Reaching your PS5</div>
+      </div>
+    </div>
+    <div id="liveStats" class="hidden">
+      <div class="stats">
+        <div class="stat"><b id="viewers">0</b><small>Viewers</small></div>
+        <div class="stat"><b id="fps">0</b><small>FPS</small></div>
+        <div class="stat"><b id="kbps">0</b><small>Kbps</small></div>
+        <div class="stat"><b id="res">–</b><small>Quality</small></div>
+      </div>
+      <div class="e2ee" id="e2ee"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>End-to-end encrypted</div>
+    </div>
+    <div class="field">
+      <label class="lbl" for="preset">Stream quality</label>
+      <select id="preset">
+        <option value="4">720p · 30 fps · 2.5 Mbps (weak Wi-Fi)</option>
+        <option value="0">720p · 30 fps · 5 Mbps</option>
+        <option value="1">720p · 60 fps · 8 Mbps</option>
+        <option value="2">1080p · 30 fps · 8 Mbps</option>
+        <option value="3">1080p · 60 fps · 10 Mbps</option>
+      </select>
+    </div>
+    <label class="toggle" style="margin-top:6px">
+      <div><div class="t">Stream Home screen</div><div class="d">Show the PS5 menus when no game is running. No audio on Home.</div></div>
+      <span class="switch"><input type="checkbox" id="homeStream"><i></i></span>
+    </label>
+    <button class="btn btn-primary btn-wide" id="btnLive" disabled>Go Live</button>
+  </section>
+
+  <section class="card">
+    <h2>Voice channel</h2>
+    <div class="channel">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 5 6 9H3v6h3l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/></svg>
+      <b id="voice">Not in a voice channel</b>
+    </div>
+    <div class="row">
+      <select id="guildSel" aria-label="Server"><option value="">Loading servers…</option></select>
+      <select id="chanSel" aria-label="Voice channel"><option value="">Pick a server</option></select>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button class="btn btn-primary" id="btnJoin" disabled>Join</button>
+      <button class="btn btn-quiet" id="btnLeave" disabled>Leave</button>
+    </div>
+    <div class="hint hidden" id="vcHint">To join or leave from here, sign out of your PS5 user and back in, then press the PS button once.</div>
+  </section>
+
+  <section class="card">
+    <h2>Voice overlay</h2>
+    <div id="ovBox">
+      <label class="toggle">
+        <div><div class="t">Show overlay</div><div class="d">Who's in the channel and who's speaking, over games and Home.</div></div>
+        <span class="switch"><input type="checkbox" id="ovEn"><i></i></span>
+      </label>
+      <label class="toggle">
+        <div><div class="t">Show myself</div><div class="d">Include your own name in the list.</div></div>
+        <span class="switch"><input type="checkbox" id="ovSelf"><i></i></span>
+      </label>
+      <label class="toggle">
+        <div><div class="t">Chat popups</div><div class="d">Show new messages from the voice channel's chat.</div></div>
+        <span class="switch"><input type="checkbox" id="ovChat"><i></i></span>
+      </label>
+      <div class="field" style="margin-top:8px">
+        <span class="lbl" style="display:block;font-size:13px;color:var(--muted);margin-bottom:6px">Position</span>
+        <div class="corners" id="corners">
+          <button class="corner" data-pos="topLeft" aria-pressed="false"><span>Top left</span></button>
+          <button class="corner" data-pos="topRight" aria-pressed="true"><span>Top right</span></button>
+          <button class="corner" data-pos="bottomLeft" aria-pressed="false"><span>Bottom left</span></button>
+          <button class="corner" data-pos="bottomRight" aria-pressed="false"><span>Bottom right</span></button>
+        </div>
+      </div>
+    </div>
+    <div class="muted hidden" id="ovNone">The voice overlay isn't available on this firmware.</div>
+  </section>
+
+  <section class="card" style="padding:12px 18px">
+    <details>
+      <summary>Details</summary>
+      <dl>
+        <dt>Discord account</dt><dd id="dUser">–</dd>
+        <dt>Encryption (DAVE)</dt><dd id="dDave">–</dd>
+        <dt>Video frames / keyframes</dt><dd id="dFrames">0 / 0</dd>
+        <dt>Audio packets</dt><dd id="dAudio">0</dd>
+        <dt>Version</dt><dd>@VERSION@</dd>
+      </dl>
+    </details>
+  </section>
+
+  <footer>
+    <span>ps5-discord-ng @VERSION@</span>
+    <div class="links">
+      <a href="/api/log">Download log</a>
+      <button class="link danger" id="btnOut">Sign out</button>
+    </div>
+  </footer>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const PRESETS = [[1280,720,30,5000000],[1280,720,60,8000000],[1920,1080,30,8000000],[1920,1080,60,10000000],[1280,720,30,2500000]];
+let guilds = [], chLoaded = false, vcReady = false, last = null, inited = false, ovPos = 'topRight';
+
+const post = url => fetch(url, {method:'POST'}).catch(() => {});
+
+function setState(cls, title, sub) {
+  $('state').className = 'state s-' + cls;
+  $('stateTitle').textContent = title;
+  $('stateSub').textContent = sub;
+}
+
+function channelName(s) {
+  for (const g of guilds) {
+    const ch = g.channels.find(c => c.id === s.channel_id);
+    if (ch) return g.name + ' · ' + ch.name;
+  }
+  return 'Voice channel';
+}
+
+function render(s) {
+  last = s;
+  const name = s.gw_connected ? s.username : 'Connecting…';
+  $('user').textContent = name;
+  $('avatar').textContent = s.gw_connected && s.username ? s.username[0].toUpperCase() : '?';
+  $('dUser').textContent = s.gw_connected ? s.username + ' (' + s.user_id + ')' : '–';
+
+  if (!inited) {
+    inited = true;
+    if (typeof s.home_stream === 'boolean') $('homeStream').checked = s.home_stream;
+    if (s.preset >= 0 && s.preset < PRESETS.length) $('preset').value = String(s.preset);
+  }
+  if (s.gw_connected && !chLoaded) loadChannels();
+
+  const game = s.game_title || (s.in_voice ? 'No game running' : '');
+  const busy = s.state === 'live' || s.state === 'connecting';
+  if (!s.gw_connected) setState('idle', 'Connecting to Discord…', 'This can take a few seconds');
+  else if (s.state === 'live' && s.paused) setState('paused', 'Paused', 'Launch a game to resume streaming');
+  else if (s.state === 'live') setState('live', 'Live', game || 'Streaming');
+  else if (s.state === 'connecting') setState('connecting', 'Going live…', game || 'Connecting to Discord');
+  else if (s.state === 'stopping') setState('connecting', 'Stopping…', '');
+  else if (!s.in_voice) setState('idle', 'Join a voice channel', 'Go Live streams to the channel you are in');
+  else setState('ready', 'Ready to go live', game);
+
+  $('liveStats').classList.toggle('hidden', s.state !== 'live');
+  $('viewers').textContent = s.viewer_count;
+  $('fps').textContent = s.live_fps;
+  $('kbps').textContent = s.live_video_kbps;
+  $('res').textContent = s.height ? s.height + 'p' : '–';
+  $('e2ee').classList.toggle('hidden', !(s.dave_version > 0));
+  $('dDave').textContent = s.dave_version > 0 ? 'Active (v' + s.dave_version + ')' : (s.state === 'live' ? 'Off' : '–');
+  $('dFrames').textContent = s.video_frames + ' / ' + s.video_keyframes;
+  $('dAudio').textContent = s.audio_packets;
+
+  const b = $('btnLive');
+  b.textContent = busy ? 'Stop Go Live' : 'Go Live';
+  b.className = 'btn btn-wide ' + (busy ? 'btn-danger' : 'btn-primary');
+  b.disabled = !busy && (!s.in_voice || s.state === 'stopping');
+  $('preset').disabled = busy;
+
+  $('voice').textContent = s.in_voice ? channelName(s) : 'Not in a voice channel';
+  vcReady = !!s.vc_bridge_ready;
+  $('vcHint').classList.toggle('hidden', vcReady || !s.gw_connected);
+  $('btnJoin').disabled = !vcReady || !$('chanSel').value;
+  $('btnLeave').disabled = !vcReady || !s.in_voice;
+
+  const e = $('err');
+  e.textContent = s.last_error || '';
+  e.style.display = s.last_error ? 'block' : 'none';
+}
+
+async function refresh() {
+  try {
+    const r = await fetch('/api/status');
+    render(await r.json());
+  } catch (x) {
+    setState('error', "Can't reach your PS5", 'Check that the payload is still running');
+  }
+}
+
+async function loadChannels() {
+  try {
+    const r = await fetch('/api/channels');
+    if (!r.ok) return;
+    const d = await r.json();
+    guilds = d.guilds || [];
+    const gs = $('guildSel'), cur = gs.value;
+    gs.innerHTML = '';
+    if (!guilds.length) { gs.innerHTML = "<option value=''>No servers with voice channels</option>"; return; }
+    for (const g of guilds) { const o = document.createElement('option'); o.value = g.id; o.textContent = g.name; gs.appendChild(o); }
+    if (cur && guilds.some(g => g.id === cur)) gs.value = cur;
+    else if (last && last.guild_id && guilds.some(g => g.id === last.guild_id)) gs.value = last.guild_id;
+    chLoaded = true;
+    fillChannels();
+    if (last) render(last);
+  } catch (e) {}
+}
+
+function fillChannels() {
+  const g = guilds.find(x => x.id === $('guildSel').value), cs = $('chanSel');
+  cs.innerHTML = '';
+  if (!g || !g.channels.length) { cs.innerHTML = "<option value=''>No voice channels</option>"; $('btnJoin').disabled = true; return; }
+  let cat = null, grp = null;
+  for (const c of g.channels) {
+    if (c.cat) { if (c.cat !== cat) { cat = c.cat; grp = document.createElement('optgroup'); grp.label = c.cat; cs.appendChild(grp); } }
+    else { cat = null; grp = null; }
+    const o = document.createElement('option'); o.value = c.id; o.textContent = c.name; (grp || cs).appendChild(o);
+  }
+  if (last && last.channel_id && g.channels.some(c => c.id === last.channel_id)) cs.value = last.channel_id;
+  $('btnJoin').disabled = !vcReady;
+}
+
+async function loadOverlay() {
+  try {
+    const r = await fetch('/api/overlay');
+    if (!r.ok) return;
+    const o = await r.json();
+    if (o.supported === false) { $('ovBox').classList.add('hidden'); $('ovNone').classList.remove('hidden'); return; }
+    $('ovEn').checked = !!o.enabled;
+    $('ovSelf').checked = !!o.show_self;
+    $('ovChat').checked = o.chat_toasts !== false;
+    if (o.pos) setCorner(o.pos);
+  } catch (e) {}
+}
+
+function setCorner(pos) {
+  ovPos = pos;
+  for (const c of document.querySelectorAll('.corner')) c.setAttribute('aria-pressed', c.dataset.pos === pos ? 'true' : 'false');
+}
+
+function saveOverlay() {
+  post('/api/overlay?enabled=' + ($('ovEn').checked ? 1 : 0) + '&self=' + ($('ovSelf').checked ? 1 : 0) +
+       '&chat=' + ($('ovChat').checked ? 1 : 0) + '&pos=' + encodeURIComponent(ovPos));
+}
+
+$('btnLive').onclick = async () => {
+  const busy = last && (last.state === 'live' || last.state === 'connecting');
+  if (busy) await post('/api/stop');
+  else {
+    const p = PRESETS[+$('preset').value] || PRESETS[3];
+    await post('/api/start?w=' + p[0] + '&h=' + p[1] + '&fps=' + p[2] + '&bps=' + p[3]);
+  }
+  refresh();
+};
+$('preset').onchange = () => post('/api/preset?i=' + $('preset').value);
+$('homeStream').onchange = () => post('/api/home_stream?on=' + ($('homeStream').checked ? 1 : 0));
+$('guildSel').onchange = fillChannels;
+$('chanSel').onchange = () => { $('btnJoin').disabled = !vcReady || !$('chanSel').value; };
+$('btnJoin').onclick = async () => {
+  const c = $('chanSel').value;
+  if (!c) return;
+  await post('/api/vc/join?guild=' + encodeURIComponent($('guildSel').value) + '&channel=' + encodeURIComponent(c));
+  refresh();
+};
+$('btnLeave').onclick = async () => { await post('/api/vc/leave'); refresh(); };
+for (const id of ['ovEn', 'ovSelf', 'ovChat']) $(id).onchange = saveOverlay;
+for (const c of document.querySelectorAll('.corner')) c.onclick = () => { setCorner(c.dataset.pos); saveOverlay(); };
+
+$('btnOut').onclick = async () => {
+  if (!confirm('Sign out of Discord on this PS5?\n\nYou will be taken back to the sign-in page.')) return;
+  let d = {ok:false, message:"Couldn't reach the PS5."};
+  try { const r = await fetch('/api/logout', {method:'POST', headers:{'X-DNG-Action':'logout'}}); d = await r.json(); } catch (e) {}
+  if (!d.ok) { alert(d.message || 'Sign-out failed.'); return; }
+  clearInterval(timer);
+  $('app').innerHTML = "<div class='card center'><div class='state-title'>Signed out</div><p class='muted' id='msg'></p></div>";
+  $('msg').textContent = d.message;
+  (function waitSetup() {
+    setTimeout(async () => {
+      try { const r = await fetch('/api/qr/status'); if (r.ok) { location.reload(); return; } } catch (e) {}
+      waitSetup();
+    }, 1000);
+  })();
+};
+
+const timer = setInterval(refresh, 1500);
+refresh();
+loadOverlay();
+</script>
+</body>
+</html>

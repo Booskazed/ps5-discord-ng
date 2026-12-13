@@ -18,6 +18,7 @@ CC="$PS5_PAYLOAD_SDK/bin/prospero-clang"
 CXX="$PS5_PAYLOAD_SDK/bin/prospero-clang++"
 
 bash "$ROOT/caves/build_caves.sh"
+bash "$ROOT/web/embed.sh"
 
 GIT_SHA="$(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null || echo dev)"
 CFLAGS="-Wall -Wextra -O2 -DDNG_GIT_SHA=\"$GIT_SHA\" -I$HERE -I$STREAM -I$PREFIX/include"

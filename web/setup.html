@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>Discord NG · Sign in</title>
+<style>
+:root{
+  --bg:#111214;--surface:#1b1c1f;--raised:#232428;--line:#2e3035;--text:#f2f3f5;--muted:#a3a7ae;--faint:#6d7079;
+  --accent:#5865f2;--accent-hi:#6d78f5;--live:#f23f43;--ok:#23a55a;
+  --shadow:0 1px 0 rgba(255,255,255,.03) inset,0 10px 30px rgba(0,0,0,.35);
+}
+@media (prefers-color-scheme:light){:root{
+  --bg:#eef0f3;--surface:#fff;--raised:#f4f5f7;--line:#e1e3e8;--text:#17181b;--muted:#5c606a;--faint:#8b8f98;
+  --shadow:0 1px 2px rgba(16,18,24,.06),0 8px 24px rgba(16,18,24,.06);
+}}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:var(--bg);color:var(--text);font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;-webkit-font-smoothing:antialiased;padding:24px 16px}
+.card{width:100%;max-width:420px;background:var(--surface);border:1px solid var(--line);border-radius:18px;padding:28px 24px 22px;box-shadow:var(--shadow);text-align:center}
+.mark{width:44px;height:44px;border-radius:12px;background:var(--accent);display:grid;place-items:center;color:#fff;margin:0 auto 14px}
+h1{margin:0;font-size:22px;letter-spacing:-.02em}
+.lead{color:var(--muted);font-size:14px;margin:6px 0 0}
+#status{margin:20px 0 4px;font-weight:600;font-size:15px;min-height:22px}
+#status.ok{color:var(--ok)}#status.bad{color:var(--live)}
+#qrbox{background:#fff;border-radius:14px;padding:14px;margin:14px auto 4px;width:252px;height:252px;box-shadow:0 2px 10px rgba(0,0,0,.18)}
+#qrbox img{display:block;width:224px;height:224px}
+#capbox{margin:14px auto}
+.steps{display:flex;justify-content:center;gap:18px;margin:14px 0 0;padding:0;list-style:none;font-size:12px;color:var(--muted)}
+.steps b{color:var(--text)}
+.actions{display:flex;flex-direction:column;gap:10px;margin-top:18px}
+.btn{display:flex;align-items:center;justify-content:center;border:0;border-radius:10px;padding:12px 16px;font:inherit;font-weight:600;font-size:15px;cursor:pointer;text-decoration:none;transition:background .15s,opacity .15s}
+.btn-primary{background:var(--accent);color:#fff}.btn-primary:hover{background:var(--accent-hi)}
+.btn-quiet{background:var(--raised);color:var(--text);border:1px solid var(--line)}
+.btn:disabled{opacity:.4;cursor:not-allowed}
+.btn:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+details{margin-top:22px;border-top:1px solid var(--line);padding-top:14px;text-align:left}
+summary{cursor:pointer;color:var(--muted);font-size:13px;list-style:none}
+summary::-webkit-details-marker{display:none}
+summary:before{content:"\25B8  "}details[open] summary:before{content:"\25BE  "}
+.warn{margin:12px 0;padding:12px 14px;border-radius:10px;background:color-mix(in srgb,var(--live) 12%,transparent);border:1px solid color-mix(in srgb,var(--live) 45%,transparent);font-size:13px}
+.warn b{display:block;color:var(--live);margin-bottom:4px;font-size:14px}
+.ack{display:flex;gap:10px;align-items:flex-start;font-size:13px;margin:10px 0;cursor:pointer}
+.ack input{margin-top:2px;accent-color:var(--accent)}
+input[type=password]{width:100%;background:var(--raised);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:11px 12px;font:inherit;font-size:14px;margin:4px 0 10px}
+.ver{margin-top:20px;font-size:11px;color:var(--faint)}
+.hidden{display:none!important}
+</style>
+</head>
+<body>
+<main class="card">
+  <div class="mark" aria-hidden="true"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4.9 19.1a10 10 0 0 1 0-14.2M19.1 4.9a10 10 0 0 1 0 14.2M8.5 15.5a5 5 0 0 1 0-7M15.5 8.5a5 5 0 0 1 0 7"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/></svg></div>
+  <h1>Sign in to Discord</h1>
+  <p class="lead">Scan the code with the Discord app on your phone. Your sign-in is stored encrypted on your PS5.</p>
+
+  <div id="status" role="status">Connecting to Discord…</div>
+  <div id="capbox" class="hidden"><div id="hc" style="display:inline-block"></div></div>
+  <div id="qrbox" class="hidden"><img id="qrimg" alt="Discord sign-in QR code"></div>
+  <ol class="steps hidden" id="steps"><li><b>1</b> Open Discord</li><li><b>2</b> Settings › Scan QR</li><li><b>3</b> Confirm</li></ol>
+
+  <div class="actions">
+    <a id="openapp" class="btn btn-primary hidden" target="_blank" rel="noopener">Open in the Discord app</a>
+    <button class="btn btn-quiet" id="btnRefresh">Refresh QR code</button>
+  </div>
+
+  <details>
+    <summary>Or paste a token instead</summary>
+    <div class="warn"><b>Pasting a token can get your Discord account disabled.</b>A token copied from a browser is that browser's login. When the console uses it too, Discord can treat it as stolen and lock the account. Use the QR code instead, and only paste a token if QR sign-in keeps failing.</div>
+    <label class="ack"><input id="ack" type="checkbox"> I understand my Discord account may be disabled</label>
+    <input id="tok" type="password" placeholder="Discord user token" autocomplete="off">
+    <button id="savetok" class="btn btn-primary" style="width:100%" disabled>Save token</button>
+  </details>
+
+  <div class="ver">ps5-discord-ng @VERSION@</div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let lastUrl = '', capKey = '', capSent = false, hcLoad = null;
+
+function show(id, on) { $(id).classList.toggle('hidden', !on); }
+function status(text, cls) { const s = $('status'); s.textContent = text; s.className = cls || ''; }
+
+function loadHC() {
+  if (!hcLoad) hcLoad = new Promise((ok, bad) => {
+    window.hcOnload = ok;
+    const s = document.createElement('script');
+    s.src = 'https://js.hcaptcha.com/1/api.js?render=explicit&onload=hcOnload&recaptchacompat=off';
+    s.async = true;
+    s.onerror = () => { hcLoad = null; bad(); };
+    document.head.appendChild(s);
+  });
+  return hcLoad;
+}
+
+async function showCaptcha() {
+  const r = await fetch('/api/qr/captcha');
+  if (!r.ok) return;
+  const c = await r.json();
+  const k = c.sitekey + '|' + c.rqdata;
+  if (k === capKey) return;
+  capKey = k; capSent = false;
+  const box = $('capbox');
+  box.innerHTML = "<div id='hc' style='display:inline-block'></div>";
+  show('capbox', true);
+  try { await loadHC(); } catch (e) { status("Couldn't load the CAPTCHA. Check your connection, then refresh the QR code.", 'bad'); return; }
+  const dark = !matchMedia('(prefers-color-scheme: light)').matches;
+  const id = hcaptcha.render('hc', {sitekey:c.sitekey, theme:dark ? 'dark' : 'light', callback: async t => {
+    capSent = true; show('capbox', false);
+    status('Checking the CAPTCHA with Discord…');
+    await fetch('/api/qr/captcha', {method:'POST', body:t});
+  }});
+  if (c.rqdata) hcaptcha.setData(id, {rqdata:c.rqdata});
+}
+
+async function startQR() {
+  lastUrl = ''; capKey = ''; capSent = false;
+  status('Connecting to Discord…');
+  show('qrbox', false); show('openapp', false); show('steps', false); show('capbox', false);
+  await fetch('/api/qr/start', {method:'POST'});
+}
+
+function waitPanel() {
+  setTimeout(async () => {
+    try { const r = await fetch('/api/status'); if (r.ok) { location.reload(); return; } } catch (e) {}
+    waitPanel();
+  }, 1000);
+}
+
+async function poll() {
+  try {
+    const r = await fetch('/api/qr/status');
+    if (r.status === 404) { location.reload(); return; }
+    const d = await r.json();
+    if (d.state !== 7) show('capbox', false);
+    if (d.state !== 2) { show('qrbox', false); show('openapp', false); show('steps', false); }
+    if (d.state === 7) { status('Discord wants to check that you are human. Solve the CAPTCHA below.'); showCaptcha(); }
+    else if (d.state === 3 && capSent) status('Checking the CAPTCHA with Discord…');
+    else if (d.state === 1) status('Connecting to Discord…');
+    else if (d.state === 2) {
+      status('Scan with the Discord app');
+      show('qrbox', true); show('steps', true);
+      if (d.qr_url && d.qr_url !== lastUrl) {
+        lastUrl = d.qr_url;
+        $('qrimg').src = '/api/qr.svg?t=' + Date.now();
+        $('openapp').href = d.qr_url;
+      }
+      show('openapp', true);
+    }
+    else if (d.state === 3) status('Scanned as ' + d.username + '. Tap Log In on your phone.');
+    else if (d.state === 4) { status('Signed in! Opening the control panel…', 'ok'); waitPanel(); return; }
+    else if (d.state === 5) status('Error: ' + d.error, 'bad');
+    else if (d.state === 6) status('Cancelled on your phone. Refresh the QR code to try again.');
+  } catch (e) {}
+  setTimeout(poll, 1000);
+}
+
+async function saveManual() {
+  const t = $('tok').value.trim();
+  if (!t || !$('ack').checked) return;
+  const r = await fetch('/api/manual', {method:'POST', body:t});
+  if (r.ok) { status('Saved! Opening the control panel…', 'ok'); waitPanel(); }
+}
+
+$('btnRefresh').onclick = startQR;
+$('ack').onchange = () => { $('savetok').disabled = !$('ack').checked; };
+$('savetok').onclick = saveManual;
+poll();
+</script>
+</body>
+</html>

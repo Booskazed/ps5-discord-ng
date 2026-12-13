@@ -10,7 +10,7 @@ No PSN account, no PC, no capture card, no region checks, and no 13.60 age-assur
 Everything runs in memory from a single ELF payload — a reboot returns your console to stock.
 
 [![PS5](https://img.shields.io/badge/Platform-PlayStation%205-174B91?style=for-the-badge)](#before-installing)
-[![Firmware](https://img.shields.io/badge/Firmware-11.00%20%7C%2011.20%20%7C%2011.40%20%7C%2011.60%20%7C%2012.xx%20%7C%2013.xx-168E78?style=for-the-badge)](#before-installing)
+[![Firmware](https://img.shields.io/badge/Firmware-11.00%20%E2%80%93%2013.60-168E78?style=for-the-badge)](#before-installing)
 [![DAVE E2EE](https://img.shields.io/badge/Voice%20%26%20Stream-DAVE%20E2EE-5865F2?style=for-the-badge)](#go-live-streaming)
 [![MIT License](https://img.shields.io/badge/License-MIT-556477?style=for-the-badge)](LICENSE)
 [![Discord](https://img.shields.io/badge/Discord-Join%20Server-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/VEAsPEMkYg)
@@ -27,7 +27,7 @@ Everything runs in memory from a single ELF payload — a reboot returns your co
 > [!IMPORTANT]
 > **Offline-activate and fake-sign-in your PS5 user first** (for example with [ps5-account-activator](https://github.com/Epinorr/ps5-account-activator)) if that user has never signed into PSN. Otherwise the PS5 hides the **Game Base** panel completely.
 
-- **Supported firmware:** PS5 **11.00**, **11.20**, **11.40**, **11.60**, **12.xx**, and **13.xx**. On any other firmware, `ps5-discord-ng.elf` exits cleanly without changing anything. The Voice Overlay is not available on 11.00, because that firmware doesn't include the system overlay it builds on.
+- **Supported firmware:** every PS5 firmware from **11.00** to **13.60**. On any other firmware, `ps5-discord-ng.elf` exits cleanly without changing anything. The Voice Overlay is not available on 11.00, because that firmware doesn't include the system overlay it builds on.
 - **Requirements:** A homebrew-enabled PS5 with a payload loader (`elfldr`, autoloader, etc.).
 - **Compatibility:** Works alongside [ps5-wh-widgets](https://github.com/geodox/ps5-wh-widgets) in any load order.
 
@@ -131,7 +131,7 @@ Stream your PS5 gameplay to any Discord voice channel **while staying in Game Ba
 <details>
 <summary><b>QR sign-in asks for a CAPTCHA. What do I do?</b></summary>
 
-- Discord occasionally asks for a CAPTCHA on QR logins (especially on VPNs, new IPs, or repeated attempts). Since 26.12.4a-beta, the setup page shows the CAPTCHA directly: solve it and sign-in continues.
+- Discord occasionally asks for a CAPTCHA on QR logins (especially on VPNs, new IPs, or repeated attempts). The setup page shows the CAPTCHA directly: solve it and sign-in continues.
 - If the CAPTCHA does not load, make sure the device viewing the setup page can reach `hcaptcha.com`, then click **Refresh QR**.
 - Older releases stop with `Error: Discord requested CAPTCHA (HTTP/1.1 400 Bad Request)`. Update, or try the QR code again later off VPN.
 - **Warning:** Pasting a manual token can get your Discord account disabled. At least one tester's account was disabled for "suspicious activity" after pasting a browser token. Use it only as a last resort, and at your own risk.

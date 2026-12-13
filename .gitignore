@@ -1,5 +1,7 @@
 out/
 src/caves_embed.h
+src/web_panel.h
+src/web_setup.h
 dumper/
 token.txt
 *.token
