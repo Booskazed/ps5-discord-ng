@@ -133,7 +133,9 @@ static void tls_close(struct tls_conn *c) {
     if (c->fd >= 0) { close(c->fd); c->fd = -1; }
 }
 
-static int tls_connect(struct tls_conn *c, const char *host, const char *port) {
+/* On failure, writes which step failed (DNS, TCP or TLS) to why and logs it. */
+static int tls_connect(struct tls_conn *c, const char *host, const char *port,
+                       char *why, size_t why_cap) {
     memset(c, 0, sizeof(*c));
     c->fd = -1;
 
@@ -141,15 +143,27 @@ static int tls_connect(struct tls_conn *c, const char *host, const char *port) {
     memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_INET;
     hints.ai_socktype = SOCK_STREAM;
-    if (getaddrinfo(host, port, &hints, &res) != 0 || !res) return -1;
+    int gai = getaddrinfo(host, port, &hints, &res);
+    if (gai != 0 || !res) {
+        snprintf(why, why_cap, "DNS lookup for %s failed (error %d)", host, gai);
+        slog("[auth] %s\n", why);
+        return -1;
+    }
 
     int fd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
-    if (fd < 0) { freeaddrinfo(res); return -1; }
+    if (fd < 0) {
+        snprintf(why, why_cap, "socket() failed (errno %d)", errno);
+        slog("[auth] %s\n", why);
+        freeaddrinfo(res);
+        return -1;
+    }
     struct timeval tv = { .tv_sec = 10, .tv_usec = 0 };
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 
     if (connect(fd, res->ai_addr, res->ai_addrlen) != 0) {
+        snprintf(why, why_cap, "could not connect to %s:%s (errno %d)", host, port, errno);
+        slog("[auth] %s\n", why);
         close(fd);
         freeaddrinfo(res);
         return -1;
@@ -158,12 +172,18 @@ static int tls_connect(struct tls_conn *c, const char *host, const char *port) {
     c->fd = fd;
 
     c->ctx = g_ssl.SSL_CTX_new(g_ssl.TLS_client_method());
-    if (!c->ctx) { tls_close(c); return -1; }
+    if (!c->ctx) { snprintf(why, why_cap, "SSL_CTX_new failed"); tls_close(c); return -1; }
     c->ssl = g_ssl.SSL_new(c->ctx);
-    if (!c->ssl) { tls_close(c); return -1; }
+    if (!c->ssl) { snprintf(why, why_cap, "SSL_new failed"); tls_close(c); return -1; }
     g_ssl.SSL_set_fd(c->ssl, fd);
     g_ssl.SSL_ctrl(c->ssl, LSSL_SSL_CTRL_SET_TLSEXT_HOST, 0, (void *)host);
-    if (g_ssl.SSL_connect(c->ssl) != 1) { tls_close(c); return -1; }
+    errno = 0;
+    if (g_ssl.SSL_connect(c->ssl) != 1) {
+        snprintf(why, why_cap, "TLS handshake with %s failed (errno %d)", host, errno);
+        slog("[auth] %s\n", why);
+        tls_close(c);
+        return -1;
+    }
     return 0;
 }
 
@@ -459,8 +479,11 @@ static void *ra_worker(void *arg) {
     b64_encode(spki, (size_t)spki_len, pub_b64, 0);
 
     /* 2. Connect to wss://remote-auth-gateway.discord.gg/?v=2 */
-    if (tls_connect(&c, "remote-auth-gateway.discord.gg", "443") != 0) {
-        set_err("TLS connect to Discord Remote Auth failed");
+    char why[160] = "";
+    if (tls_connect(&c, "remote-auth-gateway.discord.gg", "443", why, sizeof(why)) != 0) {
+        char msg[200];
+        snprintf(msg, sizeof(msg), "Can't reach Discord Remote Auth: %s", why);
+        set_err(msg);
         goto cleanup;
     }
     g_active_fd = c.fd;
