@@ -36,7 +36,9 @@ body:
     attributes:
       label: PS5 Firmware
       options:
+        - "11.00"
         - "11.20"
+        - "11.40"
         - "11.60"
         - "12.00"
         - "12.02"

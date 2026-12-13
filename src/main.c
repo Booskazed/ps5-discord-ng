@@ -189,6 +189,32 @@ struct fw_profile {
 
 static const struct fw_profile FW_PROFILES[] = {
     {
+        /* Every offset matches 11.20; all target functions instruction-identical. */
+        .name = "11.00", .fw_hi = 0x1100, .csus_is_dword = 0,
+        .da_check_avail = 0x7410u,  .da_get_token   = 0xAB40u,
+        .da_on_np_state = 0xF7B0u,  .da_get_link_st = 0xFD50u,
+        .da_get_csus_st = 0x101E0u, .da_get_avail   = 0x12940u,
+        .da_avail_flag  = 0x118C13u,.da_is_signin   = 0x15A80u,
+        .da_send_text   = 0x55EC0u,
+        .o_geta = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x80,0x3d,0xc5,0x62,0x10,0x00,0x00,0x49,0x89,0xf6,0x48,0x89,0xfb},
+        .o_csus = {0x55,0x48,0x89,0xe5,0x48,0x83,0xec,0x40,0x80,0x3d,0x10,0x8a,0x10,0x00,0x00},
+        .mono_domain_get = 0x462C0u, .mono_string_new = 0x1EF30u, .mono_wbarrier = 0xCFD0u,
+        .pd_token_job   = 0x20C770u, .pd_join_start  = 0x20FF40u, .pd_on_csus    = 0x2102B0u,
+        .pd_get_userctx = 0x213CB0u, .pd_str_assign  = 0x1F10u,   .pd_get_sec    = 0x208610u,
+        .pd_canary_ptr  = 0xB44B78u, .pd_log_ring = 0xB4D0C8u,
+        .o_uctx = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x48,0x83,0xec,0x20,0x4c,0x8b,0x35,0xb6,0x0e,0x93,0x00},
+        .ld_max_dave      = 0x11A76Eu,
+        .ld_gw_send       = 0x101A40u, .ld_gw_on_msg = 0xFE4B0u, .ld_gw_canary_ptr = 0x8C1330u,
+        .ld_ws_poll       = 0x161CB0u, .ld_ws_send_text  = 0x1616D0u,
+        .ld_on_sc         = 0x14E850u, .ld_on_ssu        = 0x14EE20u,
+        .ld_json_get      = 0x3449C0u, .ld_json_as_str   = 0x342C40u,
+        .ld_free_sized    = 0xC780u,   .ld_ws_state_off  = 0xE8u,
+        .ld_log_sink      = 0x8C41A0u,
+        .ld_got_http2_add_hdr = 0x8C1990u, .ld_got_http2_create_req = 0x8C1CC0u,
+        .o_gw_send = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x28,0x4c,0x8b,0x3d,0xdc,0xf8,0x7b,0x00},
+        .dd_set_active_slot = 0x58DA0u, .dd_set_active = 0x11B50u, .dd_on_user_changed = 0x14FB0u,
+    },
+    {
         .name = "11.20", .fw_hi = 0x1120, .csus_is_dword = 0,
         .da_check_avail = 0x7410u,  .da_get_token   = 0xAB40u,
         .da_on_np_state = 0xF7B0u,  .da_get_link_st = 0xFD50u,
@@ -212,6 +238,34 @@ static const struct fw_profile FW_PROFILES[] = {
         .ld_got_http2_add_hdr = 0x8C1990u, .ld_got_http2_create_req = 0x8C1CC0u,
         .o_gw_send = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x28,0x4c,0x8b,0x3d,0xdc,0xf8,0x7b,0x00},
         /* SceDiscordDaemon: same vtable slot, SetActive and OnUserChanged as 11.60. */
+        .dd_set_active_slot = 0x58DA0u, .dd_set_active = 0x11B50u, .dd_on_user_changed = 0x14FB0u,
+    },
+    {
+        /* Every offset matches 11.60; all target functions instruction-identical. */
+        .name = "11.40", .fw_hi = 0x1140, .csus_is_dword = 0,
+        .da_check_avail = 0x7410u,  .da_get_token   = 0xAB40u,
+        .da_on_np_state = 0xF7B0u,  .da_get_link_st = 0xFD50u,
+        .da_get_csus_st = 0x101E0u, .da_get_avail   = 0x12940u,
+        .da_avail_flag  = 0x118C13u,.da_is_signin   = 0x15A80u,
+        .da_send_text   = 0x55EC0u,
+        .o_geta = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x80,0x3d,0xc5,0x62,0x10,0x00,0x00,0x49,0x89,0xf6,0x48,0x89,0xfb},
+        .o_csus = {0x55,0x48,0x89,0xe5,0x48,0x83,0xec,0x40,0x80,0x3d,0x10,0x8a,0x10,0x00,0x00},
+        .mono_domain_get = 0x462C0u, .mono_string_new = 0x1EF30u, .mono_wbarrier = 0xCFD0u,
+        .pd_token_job   = 0x2129D0u, .pd_join_start  = 0x2161A0u, .pd_on_csus    = 0x216510u,
+        .pd_get_userctx = 0x21A0C0u, .pd_str_assign  = 0x1F10u,   .pd_get_sec    = 0x20E870u,
+        .pd_canary_ptr  = 0xB48CC8u, .pd_log_ring = 0xB510C8u,
+        .o_uctx = {0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x48,0x83,0xec,0x20,0x4c,0x8b,0x35,0xf6,0xeb,0x92,0x00},
+        .ld_max_dave      = 0x11A76Eu,
+        .ld_gw_send       = 0x101A40u, .ld_gw_on_msg = 0xFE4B0u, .ld_gw_canary_ptr = 0x8C1330u,
+        .ld_ws_poll       = 0x161CB0u, .ld_ws_send_text  = 0x1616D0u,
+        .ld_on_sc         = 0x14E850u, .ld_on_ssu        = 0x14EE20u,
+        .ld_json_get      = 0x3449C0u, .ld_json_as_str   = 0x342C40u,
+        .ld_free_sized    = 0xC780u,   .ld_ws_state_off  = 0xE8u,
+        .ld_log_sink      = 0x8C41A0u,
+        .ld_got_http2_add_hdr = 0x8C1990u, .ld_got_http2_create_req = 0x8C1CC0u,
+        .o_gw_send = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x28,0x4c,0x8b,0x3d,0xdc,0xf8,0x7b,0x00},
+        /* SceDiscordDaemon matches 12.40 apart from small code shifts: same vtable slot,
+         * SetActive and OnUserChanged instruction-identical. */
         .dd_set_active_slot = 0x58DA0u, .dd_set_active = 0x11B50u, .dd_on_user_changed = 0x14FB0u,
     },
     {
@@ -1256,7 +1310,7 @@ int main(void) {
 
     const struct fw_profile *fw = select_fw_profile();
     if (!fw) {
-        dlog("abort: unsupported firmware %#x (supported: 11.20, 11.60, 12.00, 12.02, 12.20, 12.40, 12.60, 12.70, 13.xx)\n", kernel_get_fw_version());
+        dlog("abort: unsupported firmware %#x (supported: 11.00, 11.20, 11.40, 11.60, 12.00, 12.02, 12.20, 12.40, 12.60, 12.70, 13.xx)\n", kernel_get_fw_version());
         stream_log_close();
         return 1;
     }
