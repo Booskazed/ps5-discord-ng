@@ -25,4 +25,9 @@ void hermes_ui_poll(pid_t shell_pid, fn_remote_read_t r_read, fn_remote_write_t 
 /* Clear cached cave/dst pointers when SceShellUI respawns. */
 void hermes_ui_reset(void);
 
+/* Whether this SceShellUI instance has already run NPXS40036 through our hook
+ * (patched or prelude-only). 1 = yes, 0 = not yet (it was loaded before the
+ * hook, or has not been loaded at all), -1 = unknown (no hook installed). */
+int hermes_ui_ac_injected(pid_t shell_pid, fn_remote_read_t r_read);
+
 #endif

@@ -1429,6 +1429,31 @@ int main(void) {
     int shell_reinstall_disabled = 0;
     uint32_t last_ident_seq = 0;
 
+    /* The Voice Chat panel (NPXS40036) is loaded when the PS5 user signs in, usually
+     * before this payload runs, so the Go Live button used to need a sign-out/in.
+     * If our hook has not seen the panel in this SceShellUI yet, reload the Home
+     * screen once (the system respawns SceShellUI, the watcher below reinstalls and
+     * the panel loads again through the hook). Only while no game or app is open;
+     * gives up after HOME_RELOAD_WINDOW s. Opt out: create HOME_RELOAD_OPTOUT. */
+#define HOME_RELOAD_OPTOUT "/data/discord-ng/no-home-reload"
+#define HOME_RELOAD_WINDOW 180
+#define HOME_RELOAD_DELAY  5
+    int home_reload_pending = 0, home_reload_waiting_noted = 0, home_reload_done = 0;
+    time_t home_reload_deadline = 0, home_reload_at = 0;
+    {
+        struct stat hst;
+        int inj = hermes_ui_ac_injected(shell_pid, remote_read);
+        if (stat(HOME_RELOAD_OPTOUT, &hst) == 0) {
+            dlog("home reload: disabled by %s\n", HOME_RELOAD_OPTOUT);
+        } else if (inj == 0) {
+            home_reload_pending = 1;
+            home_reload_deadline = time(NULL) + HOME_RELOAD_WINDOW;
+            dlog("home reload: Voice Chat panel not hooked yet in this ShellUI, reloading the Home screen once no game/app is open\n");
+        } else {
+            dlog("home reload: not needed (panel hooked=%d)\n", inj);
+        }
+    }
+
     for (;;) {
         hermes_ui_poll(shell_pid, remote_read, remote_write_live);
 
@@ -1436,6 +1461,43 @@ int main(void) {
         if (++proc_tick >= 40u) {
             proc_tick = 0;
             if (stop_requested()) shutdown_and_exit("stop requested by a newer copy");
+            if (home_reload_pending) {
+                time_t now = time(NULL);
+                char gtid[16] = {0}, gname[128] = {0};
+                int busy = presence_detect_game(gtid, sizeof(gtid), gname, sizeof(gname), NULL);
+                if (hermes_ui_ac_injected(shell_pid, remote_read) == 1) {
+                    home_reload_pending = 0; /* panel opened and got hooked meanwhile */
+                    dlog("home reload: not needed any more (panel hooked)\n");
+                } else if (now >= home_reload_deadline) {
+                    home_reload_pending = 0;
+                    dlog("home reload: gave up after %d s (%s open)\n", HOME_RELOAD_WINDOW, busy ? gtid : "nothing");
+                    dng_notify("Discord NG: to get the Go Live button, sign out of your PS5 user and back in once");
+                } else if (busy) {
+                    if (home_reload_at) {
+                        home_reload_at = 0;
+                        dlog("home reload: postponed, %s is open\n", gtid);
+                    }
+                    if (!home_reload_waiting_noted) {
+                        home_reload_waiting_noted = 1;
+                        dng_notify("Discord NG: close %s to add the Go Live button (the Home screen reloads once)",
+                                   gname[0] ? gname : gtid);
+                    }
+                } else if (!home_reload_at) {
+                    home_reload_at = now + HOME_RELOAD_DELAY;
+                    dng_notify("Discord NG: reloading the Home screen in %d s to add the Go Live button",
+                               HOME_RELOAD_DELAY);
+                } else if (now >= home_reload_at) {
+                    home_reload_pending = 0;
+                    home_reload_done = 1;
+                    dlog("home reload: restarting SceShellUI pid %d so the Voice Chat panel reloads through the hook\n",
+                         (int)shell_pid);
+                    if (kill(shell_pid, SIGKILL) != 0) {
+                        home_reload_done = 0;
+                        dlog("home reload: kill failed (errno %d)\n", errno);
+                        dng_notify("Discord NG: to get the Go Live button, sign out of your PS5 user and back in once");
+                    }
+                }
+            }
             if (g_signed_out) {
                 g_signed_out = 0;
                 dlog("signed out from the web panel — switching back to setup page\n");
@@ -1536,7 +1598,11 @@ int main(void) {
                             if (irc == 0) {
                                 write_state_file(shell_pid, party_pid, da_base, mono_base, sh_cave, pd_base, pd_cave);
                                 dlog("Reinstalled into SceShellUI pid %d OK\n", (int)shell_pid);
-                                dng_notify("Discord NG %s: Reinstalled after ShellUI restart", DNG_VERSION);
+                                if (home_reload_done)
+                                    dng_notify("Discord NG %s: Go Live button ready in the Voice Chat panel", DNG_VERSION);
+                                else
+                                    dng_notify("Discord NG %s: Reinstalled after ShellUI restart", DNG_VERSION);
+                                home_reload_done = 0;
                             } else {
                                 dlog("FAIL reinstall into SceShellUI pid %d\n", (int)shell_pid);
                                 dng_notify("Discord NG %s: ShellUI restarted, reinstall failed", DNG_VERSION);
