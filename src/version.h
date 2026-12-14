@@ -1,7 +1,7 @@
 #ifndef DNG_VERSION_H
 #define DNG_VERSION_H
 
-#define DNG_VERSION "26.12.14"
+#define DNG_VERSION "26.12.14b"
 
 #ifndef DNG_GIT_SHA
 #define DNG_GIT_SHA "dev"
