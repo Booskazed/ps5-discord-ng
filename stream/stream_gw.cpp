@@ -373,7 +373,9 @@ struct media_ctx {
     std::atomic<int> stop{0};
     std::atomic<int> video_dead{0};
     std::atomic<int> start_paused{0};
-    int full_screen = 0; /* cap was opened with stream_avcap_cfg_t.full_screen */
+    /* cap was opened with stream_avcap_cfg_t.full_screen; flipped live on the
+     * 1440p/4K source, which always captures the whole screen */
+    std::atomic<int> full_screen{0};
 };
 
 static void *video_pump_thread(void *arg) {
@@ -687,7 +689,15 @@ static void *stream_session_thread(void *arg) {
                 g_want_paused.store(1);
                 slog("[stream] Game closed -> OP 22 STREAM_SET_PAUSED (paused=true), waiting for game\n");
             }
-        } else if (pumps_started && mctx.full_screen != want_full_screen()) {
+        } else if (pumps_started && mctx.full_screen.load() != want_full_screen() && cfg.height >= 1440) {
+            /* The 1440p/4K (Remote Play) source always captures the whole screen, Home
+             * included; the pump only drops frames while no game runs unless Home
+             * streaming is on. Flip that instead of reopening the capture, which costs
+             * a cut, the PS5 capture notification and a new resource request. */
+            int fs = want_full_screen();
+            mctx.full_screen.store(fs);
+            slog("[stream] %s Home frames on the 1440p/4K source (no reopen)\n", fs ? "keeping" : "dropping");
+        } else if (pumps_started && mctx.full_screen.load() != want_full_screen()) {
             /* Entered or left Home with Home streaming on: reopen on the other source. */
             mctx.stop.store(1);
             if (v_thr) { pthread_join(v_thr, NULL); v_thr = 0; }
