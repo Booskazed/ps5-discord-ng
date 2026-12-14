@@ -378,8 +378,8 @@ struct media_ctx {
 
 static void *video_pump_thread(void *arg) {
     media_ctx *m = (media_ctx *)arg;
-    const size_t raw_cap = 0x180000;
-    const size_t enc_cap = 0x188000;
+    const size_t raw_cap = 0x300000;
+    const size_t enc_cap = 0x308000;
     uint8_t *raw = (uint8_t *)malloc(raw_cap);
     uint8_t *enc = (uint8_t *)malloc(enc_cap);
     if (!raw || !enc) {

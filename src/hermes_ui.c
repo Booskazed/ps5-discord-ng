@@ -112,7 +112,7 @@ static const char PRELUDE_AC[] =
 "    if(!RN||!RN.MenuListItemPS)return;"
 "    if(RN.NativeModules)globalThis.__dngNM=RN.NativeModules;"
 "    var MLI=RN.MenuListItemPS,Picker=RN.Picker,PopupCTA=UI.PopupCTA;"
-"    var Q=['720p30','720p60','1080p30','1080p60','720p30 (2.5M)'],API='http://127.0.0.1:8099/api/';"
+"    var Q=['720p30','720p60','1080p30','1080p60','720p30 (2.5M)','1440p60 (risky)','4K60 (risky)'],API='http://127.0.0.1:8099/api/';"
 "    var PK=['topRight','topLeft','bottomRight','bottomLeft'],PL=['Top Right','Top Left','Bottom Right','Bottom Left'];"
 "    var defOv={supported:true,enabled:true,pos:'topRight',show_self:true,chat_toasts:true};"
 "    function useStatus(){"
@@ -460,27 +460,45 @@ static int discover_vslot(pid_t pid, uintptr_t base, fn_remote_read_t r_read, ui
     }
     size_t imglen = p - base;
     size_t textlen = (text_end ? text_end : p) - base;
-    if (imglen < 0x10000u || textlen < 0x1000u) return -1;
+    if (imglen < 0x10000u || textlen < 0x1000u) {
+        slog("[hermes_ui] discover_vslot: bad bounds base=%#lx imglen=%#zx textlen=%#zx\n",
+             (unsigned long)base, imglen, textlen);
+        return -1;
+    }
 
     uint8_t *mod = malloc(imglen);
     if (!mod) return -1;
     for (size_t o = 0; o < imglen; ) {
         size_t chunk = imglen - o;
         if (chunk > 0x40000u) chunk = 0x40000u;
-        if (r_read(pid, base + o, mod + o, chunk) != 0) { free(mod); return -1; }
+        if (r_read(pid, base + o, mod + o, chunk) != 0) {
+            slog("[hermes_ui] discover_vslot: r_read failed at base+%#zx (len=%#zx, imglen=%#zx, textlen=%#zx)\n",
+                 o, chunk, imglen, textlen);
+            free(mod);
+            return -1;
+        }
         o += chunk;
     }
 
     intptr_t ev = find_unique(mod, textlen, SIG_EVAL_P, SIG_EVAL_M, sizeof(SIG_EVAL_P));
     intptr_t pr = find_unique(mod, textlen, SIG_PREP_P, SIG_PREP_M, sizeof(SIG_PREP_P));
     intptr_t ep = find_unique(mod, textlen, SIG_EPREP_P, SIG_EPREP_M, sizeof(SIG_EPREP_P));
-    if (ev < 0 || pr < 0 || ep < 0) { free(mod); return -1; }
+    if (ev < 0 || pr < 0 || ep < 0) {
+        slog("[hermes_ui] discover_vslot: sig miss ev=%ld pr=%ld ep=%ld (base=%#lx textlen=%#zx imglen=%#zx)\n",
+             (long)ev, (long)pr, (long)ep, (unsigned long)base, textlen, imglen);
+        free(mod);
+        return -1;
+    }
 
     intptr_t pair_off = find_pair(mod + textlen, imglen - textlen,
                                   (uint64_t)(base + (uintptr_t)pr),
                                   (uint64_t)(base + (uintptr_t)ep));
     free(mod);
-    if (pair_off < 8) return -1;
+    if (pair_off < 8) {
+        slog("[hermes_ui] discover_vslot: pair miss pair_off=%ld (ev=%#lx pr=%#lx ep=%#lx textlen=%#zx imglen=%#zx)\n",
+             (long)pair_off, (long)ev, (long)pr, (long)ep, textlen, imglen);
+        return -1;
+    }
     *slot_out = base + textlen + (uintptr_t)pair_off - 8;
     return 0;
 }
@@ -599,7 +617,12 @@ int hermes_ui_install(pid_t shell_pid, uintptr_t gadget,
     if (!h_base) return -1;
 
     uintptr_t vslot = 0;
-    if (discover_vslot(shell_pid, h_base, r_read, &vslot) != 0) {
+    int vrc = -1;
+    for (int attempt = 0; attempt < 3 && vrc != 0; attempt++) {
+        if (attempt > 0) usleep(50000);
+        vrc = discover_vslot(shell_pid, h_base, r_read, &vslot);
+    }
+    if (vrc != 0) {
         slog("[hermes_ui] failed to discover evaluateJavaScript vtable slot\n");
         return -1;
     }

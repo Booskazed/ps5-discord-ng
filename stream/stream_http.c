@@ -90,13 +90,16 @@ static void send_http(int fd, int code, const char *ctype, const char *body, siz
 }
 
 static int g_preset_idx = 3; /* default: 3 = 1080p60 */
-static const struct { uint32_t w, h, fps, bps; } G_PRESETS[5] = {
+static const struct { uint32_t w, h, fps, bps; } G_PRESETS[] = {
     { 1280,  720, 30,  5000000 },
     { 1280,  720, 60,  8000000 },
     { 1920, 1080, 30,  8000000 },
     { 1920, 1080, 60, 10000000 },
     { 1280,  720, 30,  2500000 },
+    { 2560, 1440, 60, 15000000 },
+    { 3840, 2160, 60, 20000000 },
 };
+#define N_PRESETS ((int)(sizeof(G_PRESETS) / sizeof(G_PRESETS[0])))
 
 static uint32_t parse_qparam(const char *path, const char *key, uint32_t def) {
     char pat[32];
@@ -220,7 +223,7 @@ static void handle_client(int cfd) {
             send_http(cfd, 200, "application/json", "{\"ok\":true,\"action\":\"stop\"}", 27);
         } else {
             int p = g_preset_idx;
-            if (p < 0 || p >= (int)(sizeof(G_PRESETS) / sizeof(G_PRESETS[0]))) p = 3;
+            if (p < 0 || p >= N_PRESETS) p = 3;
             int rc = stream_gw_request_start(G_PRESETS[p].w, G_PRESETS[p].h,
                                              G_PRESETS[p].fps, G_PRESETS[p].bps);
             slog("[http] POST /api/toggle -> start preset=%d rc=%d in_voice=%d gw=%d\n",
@@ -237,8 +240,8 @@ static void handle_client(int cfd) {
         send_http(cfd, 200, "application/json", resp, (size_t)rlen);
     } else if (strncmp(path, "/api/preset", 11) == 0) {
         int p = (int)parse_qparam(path, "i", 99);
-        if (p == 99) p = (g_preset_idx + 1) % 5;
-        if (p >= 0 && p <= 4) g_preset_idx = p;
+        if (p == 99) p = (g_preset_idx + 1) % N_PRESETS;
+        if (p >= 0 && p < N_PRESETS) g_preset_idx = p;
         slog("[http] POST %s -> preset=%d\n", path, g_preset_idx);
         char resp[64];
         int rlen = snprintf(resp, sizeof(resp), "{\"ok\":true,\"preset\":%d}", g_preset_idx);

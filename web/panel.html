@@ -130,7 +130,10 @@ footer a:hover,.link:hover{color:var(--text)}
         <option value="1">720p · 60 fps · 8 Mbps</option>
         <option value="2">1080p · 30 fps · 8 Mbps</option>
         <option value="3">1080p · 60 fps · 10 Mbps</option>
+        <option value="5">1440p · 60 fps · 15 Mbps (high ban risk)</option>
+        <option value="6">4K · 60 fps · 20 Mbps (high ban risk)</option>
       </select>
+      <div class="hint hidden" id="hiResWarn" style="color:var(--warn)">Warning: 1440p and 4K streaming is very risky and can result in a Discord account ban. Also incompatible with active Remote Play.</div>
     </div>
     <label class="toggle" style="margin-top:6px">
       <div><div class="t">Stream Home screen</div><div class="d">Show the PS5 menus when no game is running. No audio on Home.</div></div>
@@ -207,7 +210,7 @@ footer a:hover,.link:hover{color:var(--text)}
 </div>
 <script>
 const $ = id => document.getElementById(id);
-const PRESETS = [[1280,720,30,5000000],[1280,720,60,8000000],[1920,1080,30,8000000],[1920,1080,60,10000000],[1280,720,30,2500000]];
+const PRESETS = [[1280,720,30,5000000],[1280,720,60,8000000],[1920,1080,30,8000000],[1920,1080,60,10000000],[1280,720,30,2500000],[2560,1440,60,15000000],[3840,2160,60,20000000]];
 let guilds = [], chLoaded = false, vcReady = false, last = null, inited = false, ovPos = 'topRight';
 
 const post = url => fetch(url, {method:'POST'}).catch(() => {});
@@ -265,6 +268,7 @@ function render(s) {
   b.className = 'btn btn-wide ' + (busy ? 'btn-danger' : 'btn-primary');
   b.disabled = !busy && (!s.in_voice || s.state === 'stopping');
   $('preset').disabled = busy;
+  $('hiResWarn').classList.toggle('hidden', (+$('preset').value) < 5);
 
   $('voice').textContent = s.in_voice ? channelName(s) : 'Not in a voice channel';
   vcReady = !!s.vc_bridge_ready;
@@ -350,7 +354,7 @@ $('btnLive').onclick = async () => {
   }
   refresh();
 };
-$('preset').onchange = () => post('/api/preset?i=' + $('preset').value);
+$('preset').onchange = () => { $('hiResWarn').classList.toggle('hidden', (+$('preset').value) < 5); post('/api/preset?i=' + $('preset').value); };
 $('homeStream').onchange = () => post('/api/home_stream?on=' + ($('homeStream').checked ? 1 : 0));
 $('guildSel').onchange = fillChannels;
 $('chanSel').onchange = () => { $('btnJoin').disabled = !vcReady || !$('chanSel').value; };

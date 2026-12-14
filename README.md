@@ -104,7 +104,8 @@ Stream your PS5 gameplay to any Discord voice channel **while staying in Game Ba
 </tr></table>
 </div>
 
-- **Hardware-encoded video & audio:** Captures H.264 video and 48 kHz stereo Opus audio directly on the PS5. Quality presets: **720p30**, **720p30 (2.5 Mbps)** for weak Wi-Fi, **720p60**, **1080p30**, and **1080p60** (up to 10 Mbps).
+- **Hardware-encoded video & audio:** Captures H.264 video and 48 kHz stereo Opus audio directly on the PS5. Quality presets: **720p30**, **720p30 (2.5 Mbps)** for weak Wi-Fi, **720p60**, **1080p30**, **1080p60** (up to 10 Mbps), plus experimental **1440p60** (15 Mbps) and **4K60** (20 Mbps).
+  > **Warning:** Using **1440p** or **4K** streaming is **very risky** and can result in a **Discord account ban** (especially without Nitro or on anomalous stream parameters). Use at your own risk. 1440p/4K capture also cannot run while Sony Remote Play is connected.
 - **DAVE E2EE:** Full end-to-end encryption for voice and Go Live streams.
 - **Auto-pause between games:** Pauses the stream when a game closes and resumes automatically when you launch another game.
 - **Stream Home Screen (optional):** Enable **Stream Home Screen** from the Voice Chat panel or web UI to show PS5 menus when no game is running, and the Control Center or Home menu when opened over a game. Off by default; there is no audio on Home while no game is running.
