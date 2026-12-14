@@ -6,9 +6,24 @@
 
 typedef struct stream_rtp stream_rtp_t;
 
-/* Create UDP socket connected to Discord SFU ip:port. */
+/* Per-interval video RTP/RTCP/RTX counters (video thread only). */
+typedef struct {
+    uint32_t video_pkts;
+    uint32_t send_err;
+    int      last_errno;
+    uint32_t rtcp_rx;
+    uint32_t rtcp_decrypt_err;
+    uint32_t nack_rx;
+    uint32_t rtx_tx;
+    uint32_t rtx_miss;
+    uint32_t rtx_throttled;
+} stream_rtp_stats_t;
+
+/* Create UDP socket connected to Discord SFU ip:port.
+ * rtx_ssrc (0 to disable) is used for RFC 4588 video retransmissions (PT=104). */
 stream_rtp_t *stream_rtp_open(const char *ip, uint16_t port,
-                              uint32_t video_ssrc, uint32_t audio_ssrc);
+                              uint32_t video_ssrc, uint32_t audio_ssrc,
+                              uint32_t rtx_ssrc);
 
 void stream_rtp_close(stream_rtp_t *r);
 
@@ -30,8 +45,12 @@ int stream_rtp_send_h264(stream_rtp_t *r, const uint8_t *annexb, size_t len, uin
 int stream_rtp_send_opus(stream_rtp_t *r, const uint8_t *opus, size_t len, uint32_t rtp_ts);
 
 /* Non-blocking drain of incoming UDP packets (RTCP).
- * Returns 1 if a PLI (PT=206 FMT=1) or FIR (PT=206 FMT=4) keyframe request was received.
+ * Decrypts RTCP, answers RFC 4585 generic NACKs via RFC 4588 RTX on rtx_ssrc,
+ * and returns 1 if a PLI (PT=206 FMT=1) or FIR (PT=206 FMT=4) was received.
  */
 int stream_rtp_poll_rtcp(stream_rtp_t *r);
+
+/* Snapshot and clear per-interval RTP/RTCP/RTX counters (video thread only). */
+void stream_rtp_take_stats(stream_rtp_t *r, stream_rtp_stats_t *out);
 
 #endif

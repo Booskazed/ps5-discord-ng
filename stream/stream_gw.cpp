@@ -420,6 +420,13 @@ static void *video_pump_thread(void *arg) {
                  (unsigned long long)(sum_bytes / 1024), sum_enc_fail, last_enc_rc,
                  sum_send_fail, last_send_errno, sum_kf_req,
                  (unsigned long long)(audio_pkts - sum_audio0));
+            stream_rtp_stats_t rs;
+            stream_rtp_take_stats(m->rtp, &rs);
+            slog("[video] rtp %llus: %u pkts (%u err, errno %d), rtcp %u (%u bad), "
+                 "nack %u -> rtx %u (miss %u, throttled %u)\n",
+                 (unsigned long long)((t_sum - sum_t) / 1000), rs.video_pkts,
+                 rs.send_err, rs.last_errno, rs.rtcp_rx, rs.rtcp_decrypt_err,
+                 rs.nack_rx, rs.rtx_tx, rs.rtx_miss, rs.rtx_throttled);
             sum_t = t_sum;
             sum_audio0 = audio_pkts;
             sum_bytes = 0;
@@ -800,7 +807,7 @@ static void *stream_session_thread(void *arg) {
                     slog("[stream] Voice READY sfu=%s:%u a_ssrc=%u v_ssrc=%u rtx=%u\n",
                          sfu_ip.c_str(), (unsigned)sfu_port, audio_ssrc, video_ssrc, rtx_ssrc);
 
-                    rtp = stream_rtp_open(sfu_ip.c_str(), sfu_port, video_ssrc, audio_ssrc);
+                    rtp = stream_rtp_open(sfu_ip.c_str(), sfu_port, video_ssrc, audio_ssrc, rtx_ssrc);
                     char my_ip[64] = {0};
                     uint16_t my_port = 0;
                     if (!rtp || stream_rtp_ip_discovery(rtp, audio_ssrc, my_ip, &my_port) != 0) {
