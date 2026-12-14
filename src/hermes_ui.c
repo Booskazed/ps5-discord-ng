@@ -62,6 +62,19 @@ void hermes_ui_reset(void) {
     g_ov_dst    = 0;
 }
 
+#define CTX_CNT_SWAPPED_AC 0x020u
+
+int hermes_ui_ac_injected(pid_t shell_pid, fn_remote_read_t r_read) {
+    if (!g_cave_addr) return -1;
+    uint64_t built = 0, swapped = 0;
+    if (r_read(shell_pid, g_cave_addr + CTX_DYN_BUILT, &built, 8) != 0 ||
+        r_read(shell_pid, g_cave_addr + CTX_CNT_SWAPPED_AC, &swapped, 8) != 0)
+        return -1;
+    /* swapped also covers the prelude-only fallback and a patcher-version rebuild
+     * (which clears dyn_built while the panel already has the button). */
+    return (built == 1 || swapped != 0) ? 1 : 0;
+}
+
 /* Signature bytes for libhermes-0.11.sprx runtime discovery (firmware-independent) */
 static const uint8_t SIG_EVAL_P[28] = {
     0x55,0x48,0x89,0xe5,0x41,0x56,0x53,0x48,0x83,0xec,0x20,0x4c,0x8b,0x35,
