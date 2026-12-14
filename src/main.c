@@ -1109,6 +1109,31 @@ static void write_state_file(pid_t shell_pid, pid_t party_pid,
     }
 }
 
+/* Sleep while still answering the Hermes cave's patch requests: once the hook is
+ * in, an NPXS40036 evaluated while the watcher waits would otherwise time out
+ * in the cave (~2 s) and load unpatched. */
+static void sleep_serving_hermes(pid_t pid, unsigned ms) {
+    for (unsigned t = 0; t < ms; t += 20) {
+        hermes_ui_poll(pid, remote_read, remote_write_live);
+        usleep(20000);
+    }
+}
+
+/* After a SceShellUI respawn the PS5 evaluates the Voice Chat panel early, before
+ * DiscordAccessor/Mono are ready for the full install. Put only the Hermes hook in
+ * as soon as libhermes is mapped (it touches nothing but libhermes' vtable slot and
+ * a fresh RWX mapping), so the panel goes through it. Returns 1 if installed. */
+static int install_hermes_early(pid_t pid) {
+    if (sys_ptrace(PT_ATTACH, pid, 0, 0) || waitpid(pid, 0, 0) == -1) {
+        dlog("early Hermes hook: attach failed (pid=%d)\n", (int)pid);
+        return 0;
+    }
+    uintptr_t g = gadget_of(pid);
+    int ok = g && hermes_ui_install(pid, g, remote_mmap_rwx, remote_read, remote_write_d) == 0;
+    sys_ptrace(PT_DETACH, pid, 0, 0);
+    return ok;
+}
+
 static int install_shellui(pid_t shell_pid, const struct fw_profile *fw,
                            const char *token, const char *tok_type, uint32_t raw_mode,
                            uintptr_t *da_out, uintptr_t *mono_out, uintptr_t *cave_out) {
@@ -1495,6 +1520,14 @@ int main(void) {
                         home_reload_done = 0;
                         dlog("home reload: kill failed (errno %d)\n", errno);
                         dng_notify("Discord NG: to get the Go Live button, sign out of your PS5 user and back in once");
+                    } else {
+                        /* Catch the new SceShellUI within ~20 ms instead of at the next
+                         * 1 s tick; the respawn check just below then hooks it early. */
+                        for (int w = 0; w < 500; w++) {
+                            pid_t q = find_pid("SceShellUI");
+                            if (q > 0 && q != shell_pid) break;
+                            usleep(20000);
+                        }
                     }
                 }
             }
@@ -1566,6 +1599,20 @@ int main(void) {
                     dng_notify("Discord NG %s: ShellUI crash loop detected — paused auto-reinstall", DNG_VERSION);
                 } else {
                     dlog("SceShellUI crashed/restarted (new pid=%d) — waiting for modules...\n", (int)np);
+                    /* Hook Hermes first, as soon as libhermes is mapped (polled every 50 ms
+                     * for up to 30 s), so the Voice Chat panel loads through the hook. */
+                    int early_hermes = 0;
+                    for (int w = 0; w < 600; w++) {
+                        uint32_t hh = 0;
+                        if ((w % 10) == 0 && find_pid("SceShellUI") != np) break;
+                        if (kernel_dynlib_handle(np, "libhermes-0.11.sprx", &hh) == 0) {
+                            early_hermes = install_hermes_early(np);
+                            dlog("early Hermes hook %s %d ms after the restart was seen\n",
+                                 early_hermes ? "installed" : "FAILED", w * 50);
+                            break;
+                        }
+                        usleep(50000);
+                    }
                     /* Wait up to 30s for DiscordAccessor, libmonosgen, and libhermes to load */
                     int ready = 0;
                     for (int w = 0; w < 60; w++) {
@@ -1577,11 +1624,11 @@ int main(void) {
                             ready = 1;
                             break;
                         }
-                        usleep(500000);
+                        sleep_serving_hermes(np, 500);
                     }
                     /* Let SceShellUI finish initializing Mono/Hermes before attaching */
                     if (ready) {
-                        usleep(3000000);
+                        sleep_serving_hermes(np, 3000);
                         if (find_pid("SceShellUI") != np) ready = 0;
                     }
                     if (ready) {
