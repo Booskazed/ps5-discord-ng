@@ -6,6 +6,7 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 extern int sceKernelLoadStartModule(const char *path, size_t args, const void *argp,
@@ -168,6 +169,10 @@ struct stream_avcap {
     int server_opus;        /* ah delivers Opus packets */
     int server_opus_failed; /* format 2 rejected or not Opus: use PCM + libopus */
     int server_opus_logged;
+
+    /* ReadVideo answers 0x81950002 ("nothing to read yet") seen this session */
+    uint32_t nothing_episodes;
+    uint64_t nothing_reads;
 };
 
 static inline void put32(uint8_t *p, uint32_t v) { memcpy(p, &v, 4); }
@@ -637,12 +642,48 @@ static int starts_with_sps(const uint8_t *buf, size_t len) {
     return 0;
 }
 
+#define AVCAP_NOTHING_YET     ((int)0x81950002)
+#define AVCAP_NOTHING_WAIT_MS 2000u
+
+static uint64_t mono_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
+
 int stream_avcap_read_video(stream_avcap_t *c,
                             uint8_t *out, size_t out_cap,
                             int *is_keyframe, uint64_t *pts_us) {
     if (!c || !c->v_started) return -1;
     uint8_t info[0x70] = {0};
     int n = g_av.ReadVideo(c->vh, c->vbuf, c->vcap, info, 0 /* blocking */);
+    /* 0x81950002 is "nothing to read yet", not the end of the capture. On 13.60 it
+     * comes right after a keyframe request; the 1440p/4K (Remote Play) source asks
+     * for one every 2 s and on every resume, so treating it as the game closing
+     * reopened the capture every few seconds. Read again; give up only when nothing
+     * else has come for AVCAP_NOTHING_WAIT_MS. */
+    if (n == AVCAP_NOTHING_YET) {
+        uint64_t t0 = mono_ms();
+        uint32_t reads = 0;
+        do {
+            reads++;
+            usleep(1000);
+            memset(info, 0, sizeof(info));
+            n = g_av.ReadVideo(c->vh, c->vbuf, c->vcap, info, 0);
+        } while (n == AVCAP_NOTHING_YET && mono_ms() - t0 < AVCAP_NOTHING_WAIT_MS);
+        c->nothing_episodes++;
+        c->nothing_reads += reads;
+        if (n == AVCAP_NOTHING_YET) {
+            slog("[avcap] ReadVideo: only 0x81950002 for %u ms (%u reads), ending this capture\n",
+                 AVCAP_NOTHING_WAIT_MS, reads);
+            return n;
+        }
+        if (c->nothing_episodes <= 3 || (c->nothing_episodes % 100u) == 0)
+            slog("[avcap] ReadVideo: nothing to read yet (0x81950002) x%u, then rc=%#x after %llu ms "
+                 "(episode %u, %llu reads this capture)\n",
+                 reads, (unsigned)n, (unsigned long long)(mono_ms() - t0),
+                 c->nothing_episodes, (unsigned long long)c->nothing_reads);
+    }
     if (n == (int)0x8195000e) {
         /* Privacy guard / blocked screen frame: skip without dying */
         return 0;
