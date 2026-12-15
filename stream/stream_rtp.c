@@ -40,6 +40,7 @@ typedef struct {
     uint16_t seq;
     uint32_t ts;
     uint8_t  marker;
+    uint8_t  nacked;     /* counted once in loss_lost, however often it is NACKed */
     int64_t  last_tx_ms; /* -1 until first retransmission */
     uint8_t  data[H264_MAX_RTP_PAYLOAD + 2];
 } rtx_entry_t;
@@ -72,6 +73,8 @@ struct stream_rtp {
     uint32_t rtx_win_video;
     uint32_t rtx_prev_video;
     uint32_t rtx_win_sent;
+    uint32_t loss_sent; /* video packets sent since stream_rtp_take_loss */
+    uint32_t loss_lost; /* of those, how many the receiver NACKed at least once */
     stream_rtp_stats_t stats;
     rtx_entry_t rtx_ring[RTX_RING_SIZE];
 };
@@ -295,6 +298,7 @@ static int send_video_pkt(stream_rtp_t *r, int marker, uint32_t ts,
         e->seq = seq;
         e->ts = ts;
         e->marker = (uint8_t)(marker != 0);
+        e->nacked = 0;
         e->last_tx_ms = -1;
     } else {
         e->len = 0;
@@ -303,6 +307,7 @@ static int send_video_pkt(stream_rtp_t *r, int marker, uint32_t ts,
     rtx_advance_window(r, mono_us() / 1000LL);
     r->rtx_win_video++;
     r->stats.video_pkts++;
+    r->loss_sent++;
 
     pace_video_bytes(r, plen);
     if (rtp_send_packet(r, RTP_PT_H264, marker, seq, ts, r->video_ssrc, payload, plen) != 0) {
@@ -520,6 +525,10 @@ static void rtx_send_nacks(stream_rtp_t *r, const uint16_t *nacks, size_t count)
             r->stats.rtx_miss++;
             continue;
         }
+        if (!e->nacked) {
+            e->nacked = 1;
+            r->loss_lost++;
+        }
         if ((e->last_tx_ms >= 0 && now_ms - e->last_tx_ms < RTX_MIN_RESEND_MS) ||
             r->rtx_win_sent >= budget) {
             r->stats.rtx_throttled++;
@@ -565,6 +574,13 @@ int stream_rtp_poll_rtcp(stream_rtp_t *r) {
         if (n_nacks > 0) rtx_send_nacks(r, nacks, n_nacks);
     }
     return need_keyframe;
+}
+
+void stream_rtp_take_loss(stream_rtp_t *r, uint32_t *sent, uint32_t *lost) {
+    if (!r || !sent || !lost) return;
+    *sent = r->loss_sent;
+    *lost = r->loss_lost;
+    r->loss_sent = r->loss_lost = 0;
 }
 
 void stream_rtp_take_stats(stream_rtp_t *r, stream_rtp_stats_t *out) {

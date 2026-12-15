@@ -376,7 +376,90 @@ struct media_ctx {
     /* cap was opened with stream_avcap_cfg_t.full_screen; flipped live on the
      * 1440p/4K source, which always captures the whole screen */
     std::atomic<int> full_screen{0};
+    /* Video packets sent / NACKed at least once, added by the video pump and
+     * taken by the session thread for the automatic bitrate (abr_step). */
+    std::atomic<uint32_t> loss_sent{0};
+    std::atomic<uint32_t> loss_lost{0};
 };
+
+/* ---- Automatic bitrate ----
+ * The capture runs at a fixed bitrate. When the link can't carry it (the
+ * uploader's or a viewer's), packets are lost faster than RTX can repair them
+ * and the viewer sees freezes. Measure the share of video packets the receiver
+ * NACKs over 5 s windows, step down when it stays high and step back up slowly
+ * after a long clean stretch. Avcap2 has no live bitrate call that we know of,
+ * so a step reopens the capture (a short cut), hence the long hold times. */
+#define ABR_WINDOW_MS       5000u
+#define ABR_MIN_PKTS        300u    /* fewer packets in a window: paused or Home, skip */
+#define ABR_HIGH_PERMILLE   80u     /* 8 %: two windows in a row step down */
+#define ABR_SEVERE_PERMILLE 250u    /* 25 %: one window steps down */
+#define ABR_CLEAN_PERMILLE  10u     /* 1 %: counts toward a step up */
+#define ABR_DOWN_HOLD_MS    10000u  /* between two steps down */
+#define ABR_UP_AFTER_MS     120000u /* clean time, and time since any step, before a step up */
+#define ABR_CEILING_MS      600000u /* a step up undone within a minute caps steps up for 10 min */
+#define ABR_FLOOR_BPS       2000000u
+
+struct abr_state {
+    int enabled;
+    uint32_t max_bps, cur_bps, floor_bps;
+    uint32_t ceiling_bps;
+    uint64_t ceiling_until, win_start, last_change, last_up, clean_ms;
+    unsigned high_windows;
+};
+
+static void abr_init(abr_state *a, uint32_t bps, uint64_t now) {
+    a->enabled = access("/data/discord-ng/no-auto-bitrate", F_OK) != 0;
+    a->max_bps = a->cur_bps = bps;
+    a->floor_bps = bps / 5 > ABR_FLOOR_BPS ? bps / 5 : ABR_FLOOR_BPS;
+    if (a->floor_bps > bps) a->floor_bps = bps;
+    a->ceiling_bps = 0;
+    a->ceiling_until = 0;
+    a->win_start = a->last_change = now;
+    a->last_up = 0;
+    a->clean_ms = 0;
+    a->high_windows = 0;
+}
+
+/* One 5 s window of sent/lost packets. Returns the new bitrate, or 0 to keep it. */
+static uint32_t abr_step(abr_state *a, uint32_t sent, uint32_t lost, uint64_t now) {
+    if (!a->enabled || sent < ABR_MIN_PKTS) {
+        a->high_windows = 0;
+        return 0;
+    }
+    uint32_t permille = (uint32_t)((uint64_t)lost * 1000u / sent);
+    int severe = permille >= ABR_SEVERE_PERMILLE;
+    if (permille >= ABR_HIGH_PERMILLE) a->high_windows++;
+    else a->high_windows = 0;
+    a->clean_ms = permille <= ABR_CLEAN_PERMILLE ? a->clean_ms + ABR_WINDOW_MS : 0;
+
+    if ((severe || a->high_windows >= 2) && now - a->last_change >= ABR_DOWN_HOLD_MS) {
+        uint32_t next = (uint32_t)((uint64_t)a->cur_bps * 7u / 10u);
+        if (next < a->floor_bps) next = a->floor_bps;
+        if (next >= a->cur_bps) return 0;
+        if (a->last_up && now - a->last_up < 60000u) {
+            a->ceiling_bps = a->cur_bps;
+            a->ceiling_until = now + ABR_CEILING_MS;
+        }
+        a->high_windows = 0;
+        a->clean_ms = 0;
+        a->last_change = now;
+        a->cur_bps = next;
+        return next;
+    }
+    if (a->clean_ms >= ABR_UP_AFTER_MS && a->cur_bps < a->max_bps &&
+        now - a->last_change >= ABR_UP_AFTER_MS) {
+        uint32_t cap = a->max_bps;
+        if (now < a->ceiling_until) cap = (uint32_t)((uint64_t)a->ceiling_bps * 9u / 10u);
+        uint32_t next = (uint32_t)((uint64_t)a->cur_bps * 5u / 4u);
+        if (next > cap) next = cap;
+        if (next <= a->cur_bps + a->cur_bps / 20u) return 0; /* less than 5 %: not worth a cut */
+        a->clean_ms = 0;
+        a->last_change = a->last_up = now;
+        a->cur_bps = next;
+        return next;
+    }
+    return 0;
+}
 
 static void *video_pump_thread(void *arg) {
     media_ctx *m = (media_ctx *)arg;
@@ -402,6 +485,7 @@ static void *video_pump_thread(void *arg) {
     uint64_t sum_audio0 = g_st.audio_packets;
     pthread_mutex_unlock(&g_mtx);
     uint64_t privacy_since = 0;
+    uint64_t loss_t = t0_ms;
     int paused_sent = m->start_paused.exchange(0);
 
     slog("[video] pump started\n");
@@ -410,6 +494,13 @@ static void *video_pump_thread(void *arg) {
             stream_avcap_request_keyframe(m->cap);
         }
         uint64_t t_sum = now_ms();
+        if (t_sum - loss_t >= 1000) {
+            uint32_t sent = 0, lost = 0;
+            stream_rtp_take_loss(m->rtp, &sent, &lost);
+            m->loss_sent.fetch_add(sent);
+            m->loss_lost.fetch_add(lost);
+            loss_t = t_sum;
+        }
         if (t_sum - sum_t >= 30000) {
             pthread_mutex_lock(&g_mtx);
             uint64_t audio_pkts = g_st.audio_packets;
@@ -631,6 +722,8 @@ static void *stream_session_thread(void *arg) {
     int pumps_started = 0;
     int cap_paused_for_game = 0;
     uint64_t next_reopen_ms = 0;
+    abr_state abr;
+    int abr_ready = 0;
 
     uint32_t audio_ssrc = 0, video_ssrc = 0, rtx_ssrc = 0;
     uint64_t hb_interval = 15000;
@@ -714,6 +807,28 @@ static void *stream_session_thread(void *arg) {
             cap_paused_for_game = 1;
             next_reopen_ms = t;
             slog("[stream] switching capture to %s source\n", want_full_screen() ? "full-screen (Home)" : "game-only");
+        } else if (pumps_started && abr_ready && t - abr.win_start >= ABR_WINDOW_MS) {
+            uint32_t sent = mctx.loss_sent.exchange(0), lost = mctx.loss_lost.exchange(0);
+            abr.win_start = t;
+            uint32_t prev = abr.cur_bps;
+            uint32_t next = abr_step(&abr, sent, lost, t);
+            if (next) {
+                slog("[abr] %u of %u video packets NACKed in %u s (%u.%u%%) -> bitrate %u -> %u bps, reopening capture\n",
+                     lost, sent, ABR_WINDOW_MS / 1000u,
+                     (unsigned)((uint64_t)lost * 100u / sent), (unsigned)((uint64_t)lost * 1000u / sent % 10u),
+                     prev, next);
+                mctx.stop.store(1);
+                if (v_thr) { pthread_join(v_thr, NULL); v_thr = 0; }
+                if (a_thr) { pthread_join(a_thr, NULL); a_thr = 0; }
+                if (cap) { stream_avcap_close(cap); cap = NULL; }
+                pumps_started = 0;
+                cap_paused_for_game = 1;
+                next_reopen_ms = t;
+                cfg.bitrate = next;
+                pthread_mutex_lock(&g_mtx);
+                g_st.bitrate = next;
+                pthread_mutex_unlock(&g_mtx);
+            }
         }
         if (!pumps_started && cap_paused_for_game && t >= next_reopen_ms) {
             next_reopen_ms = t + 1500;
@@ -724,6 +839,10 @@ static void *stream_session_thread(void *arg) {
                 mctx.full_screen = (int)cfg.full_screen;
                 mctx.stop.store(0);
                 mctx.video_dead.store(0);
+                /* Startup keyframes and a fresh RTX ring: don't judge the link on them. */
+                mctx.loss_sent.store(0);
+                mctx.loss_lost.store(0);
+                abr.win_start = t;
                 /* Keep stream paused until video_pump_thread receives the first real frame */
                 mctx.start_paused.store(1);
                 pthread_create(&v_thr, NULL, video_pump_thread, &mctx);
@@ -925,6 +1044,13 @@ static void *stream_session_thread(void *arg) {
                         pthread_mutex_unlock(&g_mtx);
                         slog("[stream] === GO LIVE ACTIVE (%ux%u@%u %u bps) ===\n",
                              cfg.width, cfg.height, cfg.fps, cfg.bitrate);
+                        abr_init(&abr, cfg.bitrate, now_ms());
+                        abr_ready = 1;
+                        if (abr.enabled)
+                            slog("[abr] automatic bitrate on: %u..%u bps (off: create /data/discord-ng/no-auto-bitrate)\n",
+                                 abr.floor_bps, abr.max_bps);
+                        else
+                            slog("[abr] automatic bitrate off (/data/discord-ng/no-auto-bitrate)\n");
                     }
                 } else if (vop == 11) { /* CLIENTS_CONNECT */
                     if (d.contains("user_ids") && d["user_ids"].is_array()) {

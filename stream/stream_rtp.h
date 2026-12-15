@@ -50,6 +50,10 @@ int stream_rtp_send_opus(stream_rtp_t *r, const uint8_t *opus, size_t len, uint3
  */
 int stream_rtp_poll_rtcp(stream_rtp_t *r);
 
+/* Video packets sent and, of those, how many the receiver NACKed at least once,
+ * since the previous call; then clears both (video thread only). */
+void stream_rtp_take_loss(stream_rtp_t *r, uint32_t *sent, uint32_t *lost);
+
 /* Snapshot and clear per-interval RTP/RTCP/RTX counters (video thread only). */
 void stream_rtp_take_stats(stream_rtp_t *r, stream_rtp_stats_t *out);
 
