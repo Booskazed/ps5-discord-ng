@@ -1,10 +1,10 @@
 <div align="center">
 
-![ps5-discord-ng — No-PSN Discord voice chat and native 1080p60 Go Live on PS5](assets/readme-banner.png)
+![ps5-discord-ng — No-PSN Discord voice chat and native Go Live streaming up to 4K60 on PS5](assets/readme-banner.png)
 
 # ps5-discord-ng
 
-**Discord Game Base voice chat and native 1080p60 Go Live streaming for PS5.**
+**Discord Game Base voice chat and native Go Live streaming (1080p60, 1440p60 & 4K60) for PS5.**
 
 No PSN account, no PC, no capture card, no region checks, and no 13.60 age-assurance gate.
 Everything runs in memory from a single ELF payload — a reboot returns your console to stock.
