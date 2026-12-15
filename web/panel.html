@@ -156,7 +156,9 @@ footer a:hover,.link:hover{color:var(--text)}
       <button class="btn btn-primary" id="btnJoin" disabled>Join</button>
       <button class="btn btn-quiet" id="btnLeave" disabled>Leave</button>
     </div>
-    <div class="hint hidden" id="vcHint">To join or leave from here, sign out of your PS5 user and back in, then press the PS button once.</div>
+    <div class="hint hidden" id="vcHint">To activate the Go Live button and web voice controls without signing out, reload the PS5 UI (running games stay open).
+      <div style="margin-top:8px"><button class="btn btn-quiet" id="btnReloadUi" style="padding:8px 14px;font-size:13px">Reload PS5 UI</button></div>
+    </div>
   </section>
 
   <section class="card">
@@ -365,6 +367,16 @@ $('btnJoin').onclick = async () => {
   refresh();
 };
 $('btnLeave').onclick = async () => { await post('/api/vc/leave'); refresh(); };
+$('btnReloadUi').onclick = async () => {
+  const b = $('btnReloadUi');
+  b.disabled = true; b.textContent = 'Reloading…';
+  try {
+    const r = await fetch('/api/reload_shellui', {method:'POST', headers:{'X-DNG-Action':'reload_shellui'}});
+    const d = await r.json();
+    if (!d.ok) alert(d.message || 'Reload failed.');
+  } catch (e) {}
+  setTimeout(() => { b.disabled = false; b.textContent = 'Reload PS5 UI'; refresh(); }, 6000);
+};
 for (const id of ['ovEn', 'ovSelf', 'ovChat']) $(id).onchange = saveOverlay;
 for (const c of document.querySelectorAll('.corner')) c.onclick = () => { setCorner(c.dataset.pos); saveOverlay(); };
 

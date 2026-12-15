@@ -178,6 +178,7 @@ struct fw_profile {
     uint32_t ld_log_sink;     /* global -> SceDiscordDaemon log ring object */
     uint32_t ld_got_http2_add_hdr;
     uint32_t ld_got_http2_create_req;
+    uint32_t ld_got_http2_ws_create;
     uint8_t  o_gw_send[20];
 
     /* SceDiscordDaemon (NPXS40210/eboot.bin), "Switching..." fix. 0 = not mapped
@@ -210,7 +211,7 @@ static const struct fw_profile FW_PROFILES[] = {
         .ld_json_get      = 0x3449C0u, .ld_json_as_str   = 0x342C40u,
         .ld_free_sized    = 0xC780u,   .ld_ws_state_off  = 0xE8u,
         .ld_log_sink      = 0x8C41A0u,
-        .ld_got_http2_add_hdr = 0x8C1990u, .ld_got_http2_create_req = 0x8C1CC0u,
+        .ld_got_http2_add_hdr = 0x8C1990u, .ld_got_http2_create_req = 0x8C1CC0u, .ld_got_http2_ws_create = 0x8C1910u,
         .o_gw_send = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x28,0x4c,0x8b,0x3d,0xdc,0xf8,0x7b,0x00},
         .dd_set_active_slot = 0x58DA0u, .dd_set_active = 0x11B50u, .dd_on_user_changed = 0x14FB0u,
     },
@@ -235,7 +236,7 @@ static const struct fw_profile FW_PROFILES[] = {
         .ld_json_get      = 0x3449C0u, .ld_json_as_str   = 0x342C40u,
         .ld_free_sized    = 0xC780u,   .ld_ws_state_off  = 0xE8u,
         .ld_log_sink      = 0x8C41A0u,
-        .ld_got_http2_add_hdr = 0x8C1990u, .ld_got_http2_create_req = 0x8C1CC0u,
+        .ld_got_http2_add_hdr = 0x8C1990u, .ld_got_http2_create_req = 0x8C1CC0u, .ld_got_http2_ws_create = 0x8C1910u,
         .o_gw_send = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x28,0x4c,0x8b,0x3d,0xdc,0xf8,0x7b,0x00},
         /* SceDiscordDaemon: same vtable slot, SetActive and OnUserChanged as 11.60. */
         .dd_set_active_slot = 0x58DA0u, .dd_set_active = 0x11B50u, .dd_on_user_changed = 0x14FB0u,
@@ -262,7 +263,7 @@ static const struct fw_profile FW_PROFILES[] = {
         .ld_json_get      = 0x3449C0u, .ld_json_as_str   = 0x342C40u,
         .ld_free_sized    = 0xC780u,   .ld_ws_state_off  = 0xE8u,
         .ld_log_sink      = 0x8C41A0u,
-        .ld_got_http2_add_hdr = 0x8C1990u, .ld_got_http2_create_req = 0x8C1CC0u,
+        .ld_got_http2_add_hdr = 0x8C1990u, .ld_got_http2_create_req = 0x8C1CC0u, .ld_got_http2_ws_create = 0x8C1910u,
         .o_gw_send = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x28,0x4c,0x8b,0x3d,0xdc,0xf8,0x7b,0x00},
         /* SceDiscordDaemon matches 12.40 apart from small code shifts: same vtable slot,
          * SetActive and OnUserChanged instruction-identical. */
@@ -290,7 +291,7 @@ static const struct fw_profile FW_PROFILES[] = {
         .ld_json_get      = 0x3449C0u, .ld_json_as_str   = 0x342C40u,
         .ld_free_sized    = 0xC780u,   .ld_ws_state_off  = 0xE8u,
         .ld_log_sink      = 0x8C41A0u,
-        .ld_got_http2_add_hdr = 0x8C1990u, .ld_got_http2_create_req = 0x8C1CC0u,
+        .ld_got_http2_add_hdr = 0x8C1990u, .ld_got_http2_create_req = 0x8C1CC0u, .ld_got_http2_ws_create = 0x8C1910u,
         .o_gw_send = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x28,0x4c,0x8b,0x3d,0xdc,0xf8,0x7b,0x00},
         /* SceDiscordDaemon matches 12.40 apart from small code shifts: same vtable slot,
          * SetActive and OnUserChanged instruction-identical. */
@@ -317,7 +318,7 @@ static const struct fw_profile FW_PROFILES[] = {
         .ld_json_get      = 0x388190u, .ld_json_as_str   = 0x386440u,
         .ld_free_sized    = 0xE440u,   .ld_ws_state_off  = 0xC8u,
         .ld_log_sink      = 0x9601A0u,
-        .ld_got_http2_add_hdr = 0x95EE18u, .ld_got_http2_create_req = 0x95EB58u,
+        .ld_got_http2_add_hdr = 0x95EE18u, .ld_got_http2_create_req = 0x95EB58u, .ld_got_http2_ws_create = 0x95EDC0u,
         .o_gw_send = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x48,0x4c,0x8b,0x3d,0xb4,0x1d,0x8b,0x00},
     },
     {
@@ -342,7 +343,7 @@ static const struct fw_profile FW_PROFILES[] = {
         .ld_json_get      = 0x388190u, .ld_json_as_str   = 0x386440u,
         .ld_free_sized    = 0xE440u,   .ld_ws_state_off  = 0xC8u,
         .ld_log_sink      = 0x9601A0u,
-        .ld_got_http2_add_hdr = 0x95EE18u, .ld_got_http2_create_req = 0x95EB58u,
+        .ld_got_http2_add_hdr = 0x95EE18u, .ld_got_http2_create_req = 0x95EB58u, .ld_got_http2_ws_create = 0x95EDC0u,
         .o_gw_send = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x48,0x4c,0x8b,0x3d,0xb4,0x1d,0x8b,0x00},
         .dd_set_active_slot = 0x58DA0u, .dd_set_active = 0x11BE0u, .dd_on_user_changed = 0x15070u,
     },
@@ -367,7 +368,7 @@ static const struct fw_profile FW_PROFILES[] = {
         .ld_json_get      = 0x388190u, .ld_json_as_str   = 0x386440u,
         .ld_free_sized    = 0xE440u,   .ld_ws_state_off  = 0xC8u,
         .ld_log_sink      = 0x9601A0u,
-        .ld_got_http2_add_hdr = 0x95EE18u, .ld_got_http2_create_req = 0x95EB58u,
+        .ld_got_http2_add_hdr = 0x95EE18u, .ld_got_http2_create_req = 0x95EB58u, .ld_got_http2_ws_create = 0x95EDC0u,
         .o_gw_send = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x48,0x4c,0x8b,0x3d,0xb4,0x1d,0x8b,0x00},
     },
     {
@@ -391,7 +392,7 @@ static const struct fw_profile FW_PROFILES[] = {
         .ld_json_get      = 0x388190u, .ld_json_as_str   = 0x386440u,
         .ld_free_sized    = 0xE440u,   .ld_ws_state_off  = 0xC8u,
         .ld_log_sink      = 0x9601A0u,
-        .ld_got_http2_add_hdr = 0x95EE18u, .ld_got_http2_create_req = 0x95EB58u,
+        .ld_got_http2_add_hdr = 0x95EE18u, .ld_got_http2_create_req = 0x95EB58u, .ld_got_http2_ws_create = 0x95EDC0u,
         .o_gw_send = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x48,0x4c,0x8b,0x3d,0xb4,0x1d,0x8b,0x00},
         .dd_set_active_slot = 0x58DA0u, .dd_set_active = 0x11BE0u, .dd_on_user_changed = 0x15070u,
     },
@@ -416,7 +417,7 @@ static const struct fw_profile FW_PROFILES[] = {
         .ld_json_get      = 0x388190u, .ld_json_as_str   = 0x386440u,
         .ld_free_sized    = 0xE440u,   .ld_ws_state_off  = 0xC8u,
         .ld_log_sink      = 0x9601A0u,
-        .ld_got_http2_add_hdr = 0x95EE18u, .ld_got_http2_create_req = 0x95EB58u,
+        .ld_got_http2_add_hdr = 0x95EE18u, .ld_got_http2_create_req = 0x95EB58u, .ld_got_http2_ws_create = 0x95EDC0u,
         .o_gw_send = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x48,0x4c,0x8b,0x3d,0xb4,0x1d,0x8b,0x00},
         .dd_set_active_slot = 0x58DA0u, .dd_set_active = 0x11BE0u, .dd_on_user_changed = 0x15070u,
     },
@@ -441,7 +442,7 @@ static const struct fw_profile FW_PROFILES[] = {
         .ld_json_get      = 0x388190u, .ld_json_as_str   = 0x386440u,
         .ld_free_sized    = 0xE440u,   .ld_ws_state_off  = 0xC8u,
         .ld_log_sink      = 0x9601A0u,
-        .ld_got_http2_add_hdr = 0x95EE18u, .ld_got_http2_create_req = 0x95EB58u,
+        .ld_got_http2_add_hdr = 0x95EE18u, .ld_got_http2_create_req = 0x95EB58u, .ld_got_http2_ws_create = 0x95EDC0u,
         .o_gw_send = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x48,0x4c,0x8b,0x3d,0xb4,0x1d,0x8b,0x00},
         .dd_set_active_slot = 0x58DA0u, .dd_set_active = 0x11BE0u, .dd_on_user_changed = 0x15070u,
     },
@@ -466,7 +467,7 @@ static const struct fw_profile FW_PROFILES[] = {
         .ld_json_get      = 0x3CFB20u, .ld_json_as_str   = 0x3CDDE0u,
         .ld_free_sized    = 0xB890u,   .ld_ws_state_off  = 0xE8u,
         .ld_log_sink      = 0x9C01C0u,
-        .ld_got_http2_add_hdr = 0x9BC750u, .ld_got_http2_create_req = 0x9BC488u,
+        .ld_got_http2_add_hdr = 0x9BC750u, .ld_got_http2_create_req = 0x9BC488u, .ld_got_http2_ws_create = 0x9BC6F8u,
         .o_gw_send = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x48,0x4c,0x8b,0x3d,0xf4,0xdb,0x8f,0x00},
     },
     {
@@ -490,7 +491,7 @@ static const struct fw_profile FW_PROFILES[] = {
         .ld_json_get      = 0x3CFB20u, .ld_json_as_str   = 0x3CDDE0u,
         .ld_free_sized    = 0xB890u,   .ld_ws_state_off  = 0xE8u,
         .ld_log_sink      = 0x9C01C0u,
-        .ld_got_http2_add_hdr = 0x9BC750u, .ld_got_http2_create_req = 0x9BC488u,
+        .ld_got_http2_add_hdr = 0x9BC750u, .ld_got_http2_create_req = 0x9BC488u, .ld_got_http2_ws_create = 0x9BC6F8u,
         .o_gw_send = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x48,0x4c,0x8b,0x3d,0xf4,0xdb,0x8f,0x00},
         .dd_set_active_slot = 0x3CDA0u, .dd_set_active = 0xA6E0u,  .dd_on_user_changed = 0xCA80u,
     },
@@ -515,7 +516,7 @@ static const struct fw_profile FW_PROFILES[] = {
         .ld_json_get      = 0x3CFB20u, .ld_json_as_str   = 0x3CDDE0u,
         .ld_free_sized    = 0xB890u,   .ld_ws_state_off  = 0xE8u,
         .ld_log_sink      = 0x9C01C0u,
-        .ld_got_http2_add_hdr = 0x9BC750u, .ld_got_http2_create_req = 0x9BC488u,
+        .ld_got_http2_add_hdr = 0x9BC750u, .ld_got_http2_create_req = 0x9BC488u, .ld_got_http2_ws_create = 0x9BC6F8u,
         .o_gw_send = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x48,0x4c,0x8b,0x3d,0xf4,0xdb,0x8f,0x00},
     },
     {
@@ -539,7 +540,7 @@ static const struct fw_profile FW_PROFILES[] = {
         .ld_json_get      = 0x3CFB20u, .ld_json_as_str   = 0x3CDDE0u,
         .ld_free_sized    = 0xB890u,   .ld_ws_state_off  = 0xE8u,
         .ld_log_sink      = 0x9C01C0u,
-        .ld_got_http2_add_hdr = 0x9BC750u, .ld_got_http2_create_req = 0x9BC488u,
+        .ld_got_http2_add_hdr = 0x9BC750u, .ld_got_http2_create_req = 0x9BC488u, .ld_got_http2_ws_create = 0x9BC6F8u,
         .o_gw_send = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x48,0x4c,0x8b,0x3d,0xf4,0xdb,0x8f,0x00},
         /* SceDiscordDaemon matches 13.20 apart from its version strings and build ID. */
         .dd_set_active_slot = 0x3CDA0u, .dd_set_active = 0xA6E0u,  .dd_on_user_changed = 0xCA80u,
@@ -565,7 +566,7 @@ static const struct fw_profile FW_PROFILES[] = {
         .ld_json_get      = 0x3CFB20u, .ld_json_as_str   = 0x3CDDE0u,
         .ld_free_sized    = 0xB890u,   .ld_ws_state_off  = 0xE8u,
         .ld_log_sink      = 0x9C01C0u,
-        .ld_got_http2_add_hdr = 0x9BC750u, .ld_got_http2_create_req = 0x9BC488u,
+        .ld_got_http2_add_hdr = 0x9BC750u, .ld_got_http2_create_req = 0x9BC488u, .ld_got_http2_ws_create = 0x9BC6F8u,
         .o_gw_send = {0x55,0x48,0x89,0xe5,0x41,0x57,0x41,0x56,0x53,0x48,0x83,0xec,0x48,0x4c,0x8b,0x3d,0xf4,0xdb,0x8f,0x00},
         /* SceDiscordDaemon matches 13.20 apart from its version strings and build ID. */
         .dd_set_active_slot = 0x3CDA0u, .dd_set_active = 0xA6E0u,  .dd_on_user_changed = 0xCA80u,
@@ -1018,8 +1019,17 @@ static void shutdown_and_exit(const char *why) {
     _exit(0);
 }
 
-/* Set by the web panel's sign-out; the watcher loop then exits the payload. */
+/* Set by the web panel's sign-out; the watcher loop then switches back to setup. */
 static volatile int g_signed_out = 0;
+/* Set by web panel reload button or fresh-install auto-respawn. */
+static volatile int g_reload_shellui = 0;
+static volatile int g_intentional_shell_kill = 0;
+
+static int web_reload_shellui(char *msg, size_t cap) {
+    g_reload_shellui = 1;
+    snprintf(msg, cap, "Reloading PS5 UI...");
+    return 0;
+}
 
 /* POST /api/logout: end this console's Discord session, forget the saved
  * sign-in, and let the watcher close the payload. The next launch shows the
@@ -1112,8 +1122,20 @@ static void write_state_file(pid_t shell_pid, pid_t party_pid,
 static int install_shellui(pid_t shell_pid, const struct fw_profile *fw,
                            const char *token, const char *tok_type, uint32_t raw_mode,
                            uintptr_t *da_out, uintptr_t *mono_out, uintptr_t *cave_out) {
-    if (sys_ptrace(PT_ATTACH, shell_pid, 0, 0) || waitpid(shell_pid, 0, 0) == -1) {
-        dlog("FAIL attach SceShellUI (pid=%d)\n", shell_pid);
+    int attached = 0;
+    for (int att = 0; att < 30; att++) {
+        if (find_pid("SceShellUI") != shell_pid) break;
+        if (sys_ptrace(PT_ATTACH, shell_pid, 0, 0) == 0) {
+            if (waitpid(shell_pid, 0, 0) != -1) {
+                attached = 1;
+                break;
+            }
+            sys_ptrace(PT_DETACH, shell_pid, 0, 0);
+        }
+        usleep(150000);
+    }
+    if (!attached) {
+        dlog("FAIL attach SceShellUI (pid=%d, errno=%d)\n", shell_pid, errno);
         return -1;
     }
 
@@ -1387,6 +1409,7 @@ int main(void) {
         dlog("WARN: Go Live Avcap2 init failed\n");
     }
     stream_http_set_logout_handler(web_logout);
+    stream_http_set_reload_ui_handler(web_reload_shellui);
     if (stream_gw_start() == 0) {
         pthread_t http_thr;
         if (pthread_create(&http_thr, NULL, go_live_http_thread, NULL) == 0) {
@@ -1428,6 +1451,10 @@ int main(void) {
     int shell_restart_burst = 0;
     int shell_reinstall_disabled = 0;
     uint32_t last_ident_seq = 0;
+    /* If Hermes UI was freshly hooked (not already in vslot), respawn SceShellUI
+     * once after ~2s (if no game is running) so the Go Live button appears right
+     * away without requiring a manual sign-out/sign-in. */
+    int pending_auto_respawn = hermes_ui_was_fresh() ? 2 : 0;
 
     for (;;) {
         hermes_ui_poll(shell_pid, remote_read, remote_write_live);
@@ -1436,6 +1463,29 @@ int main(void) {
         if (++proc_tick >= 40u) {
             proc_tick = 0;
             if (stop_requested()) shutdown_and_exit("stop requested by a newer copy");
+            if (pending_auto_respawn > 0 && --pending_auto_respawn == 0) {
+                stream_status_t st;
+                memset(&st, 0, sizeof(st));
+                stream_gw_get_status(&st);
+                if (st.game_title_id[0] == '\0' && shell_pid > 0) {
+                    dlog("Fresh Hermes UI install at Home — respawning SceShellUI (pid=%d) to activate Go Live button\n",
+                         (int)shell_pid);
+                    g_intentional_shell_kill = 1;
+                    kill(shell_pid, SIGKILL);
+                } else {
+                    dlog("Fresh Hermes UI install while game '%s' is open — skipping auto-respawn (use web panel 'Reload PS5 UI' when ready)\n",
+                         st.game_title_id);
+                }
+            }
+            if (g_reload_shellui) {
+                g_reload_shellui = 0;
+                pid_t cur_sh = find_pid("SceShellUI");
+                if (cur_sh > 0) {
+                    dlog("Reload PS5 UI requested from web panel — respawning SceShellUI (pid=%d)\n", (int)cur_sh);
+                    g_intentional_shell_kill = 1;
+                    kill(cur_sh, SIGKILL);
+                }
+            }
             if (g_signed_out) {
                 g_signed_out = 0;
                 dlog("signed out from the web panel — switching back to setup page\n");
@@ -1487,26 +1537,31 @@ int main(void) {
             }
             pid_t np = find_pid("SceShellUI");
             if (np > 0 && np != shell_pid) {
-                time_t now = time(NULL);
-                if (last_shell_restart && (now - last_shell_restart) < 60) {
-                    shell_restart_burst++;
-                } else {
-                    shell_restart_burst = 1;
+                int intentional = g_intentional_shell_kill;
+                g_intentional_shell_kill = 0;
+                if (!intentional) {
+                    time_t now = time(NULL);
+                    if (last_shell_restart && (now - last_shell_restart) < 60) {
+                        shell_restart_burst++;
+                    } else {
+                        shell_restart_burst = 1;
+                    }
+                    last_shell_restart = now;
                 }
-                last_shell_restart = now;
                 hermes_ui_reset();
                 shell_pid = np;
 
-                if (shell_reinstall_disabled || shell_restart_burst >= 2) {
+                if (!intentional && (shell_reinstall_disabled || shell_restart_burst >= 2)) {
                     shell_reinstall_disabled = 1;
                     dlog("CRASH-LOOP GUARD: SceShellUI restarted %d times in <60s (pid=%d) — skipping reinstall to keep ShellUI stable\n",
                          shell_restart_burst, (int)np);
                     dng_notify("Discord NG %s: ShellUI crash loop detected — paused auto-reinstall", DNG_VERSION);
                 } else {
-                    dlog("SceShellUI crashed/restarted (new pid=%d) — waiting for modules...\n", (int)np);
-                    /* Wait up to 30s for DiscordAccessor, libmonosgen, and libhermes to load */
+                    dlog("SceShellUI %s (new pid=%d) — waiting for modules...\n",
+                         intentional ? "reloaded" : "crashed/restarted", (int)np);
+                    /* Poll fast (100 ms, up to 30 s) so we hook libhermes before RN bundles evaluate */
                     int ready = 0;
-                    for (int w = 0; w < 60; w++) {
+                    for (int w = 0; w < 300; w++) {
                         uint32_t h1 = 0, h2 = 0, h3 = 0;
                         if (find_pid("SceShellUI") != np) break;
                         if (kernel_dynlib_handle(np, "Sce.Vsh.DiscordAccessor.dll.sprx", &h1) == 0 &&
@@ -1515,11 +1570,11 @@ int main(void) {
                             ready = 1;
                             break;
                         }
-                        usleep(500000);
+                        usleep(100000);
                     }
-                    /* Let SceShellUI finish initializing Mono/Hermes before attaching */
+                    /* Short settle so libhermes vtable/runtime finish init without missing early evals */
                     if (ready) {
-                        usleep(3000000);
+                        usleep(200000);
                         if (find_pid("SceShellUI") != np) ready = 0;
                     }
                     if (ready) {
@@ -1662,17 +1717,40 @@ int main(void) {
                                                 put32(img + 0x4c0, fw->ld_ws_state_off);
                                                 put32(img + 0x4e8, raw_mode);
                                                 put64(img + 0x4f0, dd_cave + TRAMP_DD_ONMSG_OFF);
-                                                uint64_t fn_h2_add = 0, fn_h2_creq = 0;
+                                                uint64_t fn_h2_add = 0, fn_h2_creq = 0, fn_h2_ws = 0;
+                                                static pid_t last_ws_buf_pid = 0;
+                                                static uintptr_t last_ws_buf = 0;
+                                                static uint64_t last_ws_buf_sz = 0;
                                                 {
                                                     uint32_t h_http2 = 0;
                                                     if (kernel_dynlib_handle(dd_pid, "libSceHttp2.sprx", &h_http2) == 0 && h_http2) {
                                                         intptr_t a1 = kernel_dynlib_resolve(dd_pid, h_http2, "nrPfOE8TQu0");
                                                         intptr_t a2 = kernel_dynlib_resolve(dd_pid, h_http2, "mmyOCxQMVYQ");
+                                                        intptr_t a3 = kernel_dynlib_resolve(dd_pid, h_http2, "-0wUiGX74GQ");
                                                         if (a1) fn_h2_add  = (uint64_t)a1;
                                                         if (a2) fn_h2_creq = (uint64_t)a2;
+                                                        if (a3) fn_h2_ws   = (uint64_t)a3;
+                                                    }
+                                                    if (raw_mode && fn_h2_ws && fw->ld_got_http2_ws_create) {
+                                                        if (last_ws_buf_pid != dd_pid || !last_ws_buf) {
+                                                            const uint64_t try_sz[2] = { 8u * 1024u * 1024u, 4u * 1024u * 1024u };
+                                                            last_ws_buf = 0;
+                                                            last_ws_buf_sz = 0;
+                                                            for (int ti = 0; ti < 2 && !last_ws_buf; ti++) {
+                                                                uintptr_t b = remote_mmap_rwx(dd_pid, g, (size_t)try_sz[ti]);
+                                                                if (b) { last_ws_buf = b; last_ws_buf_sz = try_sz[ti]; }
+                                                            }
+                                                            last_ws_buf_pid = dd_pid;
+                                                            if (last_ws_buf)
+                                                                dlog("Allocated %u MiB Gateway WS recv buffer @%#lx in SceDiscordDaemon\n",
+                                                                     (unsigned)(last_ws_buf_sz / (1024u * 1024u)), (unsigned long)last_ws_buf);
+                                                        }
                                                     }
                                                     put64(img + 0x500, fn_h2_add);
                                                     put64(img + 0x508, fn_h2_creq);
+                                                    put64(img + 0x518, fn_h2_ws);
+                                                    put64(img + 0x520, (uint64_t)last_ws_buf);
+                                                    put64(img + 0x528, last_ws_buf_sz);
                                                 }
                                                 {
                                                     const char *wp = dng_ident_web_properties();
@@ -1693,6 +1771,8 @@ int main(void) {
                                                         dd_hook_got_slot(dd_pid, ld_base + fw->ld_got_http2_add_hdr, dd_cave + DD_SYM_HOOK_HTTP2_ADD_HDR, "ld_http2_add_hdr");
                                                     if (fn_h2_creq && fw->ld_got_http2_create_req)
                                                         dd_hook_got_slot(dd_pid, ld_base + fw->ld_got_http2_create_req, dd_cave + DD_SYM_HOOK_HTTP2_CREATE_REQ, "ld_http2_create_req");
+                                                    if (fn_h2_ws && fw->ld_got_http2_ws_create && last_ws_buf)
+                                                        dd_hook_got_slot(dd_pid, ld_base + fw->ld_got_http2_ws_create, dd_cave + DD_SYM_HOOK_HTTP2_WS_CREATE, "ld_http2_ws_create");
                                                     patch_fn(dd_pid, ld_base + fw->ld_gw_send, fw->o_gw_send, 20, dd_cave + DD_SYM_HOOK_GW_SEND,                 "ld_gw_send");
                                                     patch_fn(dd_pid, ld_base + fw->ld_gw_on_msg, o_gw_on_msg, 17, dd_cave + DD_SYM_HOOK_GW_ON_MSG,               "ld_gw_on_msg");
                                                     patch_fn(dd_pid, ld_base + fw->ld_ws_poll, o_ws_poll,     17, dd_cave + DD_SYM_HOOK_WS_POLL,                 "ld_ws_poll");

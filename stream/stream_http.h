@@ -12,4 +12,7 @@ int stream_http_run(uint16_t port, volatile int *stop_flag);
 typedef int (*stream_http_logout_fn)(char *msg, size_t cap);
 void stream_http_set_logout_handler(stream_http_logout_fn fn);
 
+/* Reload SceShellUI handler for POST /api/reload_shellui. */
+void stream_http_set_reload_ui_handler(stream_http_logout_fn fn);
+
 #endif

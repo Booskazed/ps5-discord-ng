@@ -134,8 +134,10 @@ static void parse_qstr(const char *path, const char *key, char *out, size_t cap)
 }
 
 static stream_http_logout_fn g_logout_fn;
+static stream_http_logout_fn g_reload_ui_fn;
 
 void stream_http_set_logout_handler(stream_http_logout_fn fn) { g_logout_fn = fn; }
+void stream_http_set_reload_ui_handler(stream_http_logout_fn fn) { g_reload_ui_fn = fn; }
 
 static void handle_client(int cfd) {
     char req[2048];
@@ -325,6 +327,19 @@ static void handle_client(int cfd) {
             in_game ? "true" : "false",
             state_str(st.state), st.paused ? "true" : "false", st.viewer_count, msgs);
         send_http(cfd, 200, "application/json", resp, (size_t)rlen);
+    } else if (strcmp(method, "POST") == 0 && strcmp(path, "/api/reload_shellui") == 0) {
+        char msg[256] = "Reload is not available.";
+        int ok = 0;
+        if (!strcasestr(req, "\r\nX-DNG-Action: reload_shellui")) {
+            snprintf(msg, sizeof(msg), "Missing confirmation header.");
+        } else if (g_reload_ui_fn) {
+            ok = (g_reload_ui_fn(msg, sizeof(msg)) == 0);
+        }
+        for (char *p = msg; *p; p++) if (*p == '"' || *p == '\\' || (unsigned char)*p < 0x20) *p = ' ';
+        char resp[320];
+        int rlen = snprintf(resp, sizeof(resp), "{\"ok\":%s,\"message\":\"%s\"}",
+                            ok ? "true" : "false", msg);
+        send_http(cfd, ok ? 200 : 400, "application/json", resp, (size_t)rlen);
     } else if (strcmp(method, "POST") == 0 && strcmp(path, "/api/logout") == 0) {
         /* The custom header makes browsers preflight cross-site requests, which this
          * server never approves, so another web page can't sign the user out. */

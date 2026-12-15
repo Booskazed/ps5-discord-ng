@@ -22,6 +22,10 @@ typedef int32_t (*fn_set_active_t)(void *core, uint64_t req_id, uint32_t active)
 typedef void (*fn_on_user_changed_t)(void *core, uint64_t user_id);
 typedef int32_t (*fn_http2_add_hdr_t)(int32_t req_id, const char *name, const char *value, int32_t mode);
 typedef int32_t (*fn_http2_create_req_t)(int32_t tmpl_id, const char *method, const char *url, uint64_t content_len);
+typedef int32_t (*fn_http2_ws_create_t)(int32_t tmpl_id, const char *url,
+                                        void *cb1, void *cb2, void *cb3, void *cb4,
+                                        void *recv_buf, uint64_t recv_buf_sz,
+                                        void *userdata, uint64_t flags);
 
 /* DiscordDaemonCore fields (same on 12.40 and 13.20) */
 #define CORE_SELF_USER_ID 0xe8   /* u64 own Discord user id */
@@ -81,6 +85,11 @@ struct discord_ctx {
     uint64_t fn_http2_create_req;/* 0x508: real sceHttp2CreateRequestWithURL */
     uint32_t cnt_science_blocked;/* 0x510: /api/v9/science requests dropped in raw_mode */
     uint32_t cnt_http_hdr_rewritten;/* 0x514: REST headers rewritten to Chrome Web */
+    uint64_t fn_http2_ws_create; /* 0x518: real sceHttp2WebSocketCreateRequest */
+    uint64_t ws_big_buf;         /* 0x520: 8 MB RW recv buffer for Gateway WS READY */
+    uint64_t ws_big_buf_sz;      /* 0x528: size of ws_big_buf in bytes */
+    uint32_t cnt_ws_buf_bumped;  /* 0x530: Gateway WS sockets given ws_big_buf */
+    uint32_t _pad2;              /* 0x534 */
 };
 
 /* Pre-formatted web identity strings past the trampolines; must match DD_*_OFF in src/main.c */
@@ -469,4 +478,24 @@ int32_t hook_http2_add_hdr(int32_t req_id, const char *name, const char *value, 
         }
     }
     return orig(req_id, name, value, mode);
+}
+
+/* libdiscord.sprx GOT hook for sceHttp2WebSocketCreateRequest: give the main
+ * Discord Gateway WebSocket a larger receive buffer so accounts with 150-200+
+ * servers don't overflow libSceHttp2's default recv buffer (0x817b1251) on READY
+ * before GatewaySocket::OnMessage can strip it in-place. */
+__attribute__((visibility("default")))
+int32_t hook_http2_ws_create(int32_t tmpl_id, const char *url,
+                             void *cb1, void *cb2, void *cb3, void *cb4,
+                             void *recv_buf, uint64_t recv_buf_sz,
+                             void *userdata, uint64_t flags) {
+    fn_http2_ws_create_t orig = (fn_http2_ws_create_t)(uintptr_t)g_ctx.fn_http2_ws_create;
+    if (!orig) return -1;
+    if (g_ctx.raw_mode && g_ctx.ws_big_buf && g_ctx.ws_big_buf_sz > recv_buf_sz &&
+        url && str_contains(url, "gateway.discord.gg")) {
+        recv_buf    = (void *)(uintptr_t)g_ctx.ws_big_buf;
+        recv_buf_sz = g_ctx.ws_big_buf_sz;
+        g_ctx.cnt_ws_buf_bumped++;
+    }
+    return orig(tmpl_id, url, cb1, cb2, cb3, cb4, recv_buf, recv_buf_sz, userdata, flags);
 }

@@ -63,7 +63,7 @@ Download the latest `ps5-discord-ng.elf` from [GitHub Releases](https://github.c
 
 2. Open that URL on your phone or computer, then scan the **Discord QR code** (or tap **Open in Discord App** on your phone) and confirm login.
 3. Your credentials are saved encrypted on the console at `/data/discord-ng/vault.bin`.
-4. **Sign out and back in once** on your PS5 while `ps5-discord-ng.elf` stays running so the **Go Live** button appears in the Discord Voice Chat panel. Then open **Game Base → Discord** and join a voice channel.
+4. When launched at the Home screen, `ps5-discord-ng.elf` reloads the PS5 UI automatically so the **Go Live** button appears right away. (If you launched it while a game was running, click **Reload PS5 UI** on `http://<ps5-ip>:8099/` or sign out and back in once.) Then open **Game Base → Discord** and join a voice channel.
 
 > [!WARNING]
 > **Use the QR code to sign in.** Pasting a token copied from a browser can get your Discord account disabled for "suspicious activity", because Discord sees the same session active in two places at once. The collapsible **Manual token** option is only a fallback if QR sign-in keeps failing, and asks you to confirm that risk before saving.
@@ -123,7 +123,7 @@ Stream your PS5 gameplay to any Discord voice channel **while staying in Game Ba
 <summary><b>Why is there no "Go Live" button in the Voice Chat panel?</b></summary>
 
 1. **Update to the latest release** from [GitHub Releases](https://github.com/geodox/ps5-discord-ng/releases) — older builds missed consoles with different UI revisions; current releases patch dynamically on-console.
-2. **Sign out and back in once** on your PS5 while `ps5-discord-ng.elf` is running so the Voice Chat panel reloads.
+2. Click **Reload PS5 UI** on `http://<ps5-ip>:8099/` (or sign out and back in once on your PS5) while `ps5-discord-ng.elf` is running so the Voice Chat panel reloads. (When launched at Home with no game open, this happens automatically.)
 3. **Check `discord-ng.log`** for `[hermes_ui] DYNAMICALLY PATCHED NPXS40036`.
 4. **Web fallback:** You can always start or stop Go Live and change stream quality from any phone or PC browser at `http://<ps5-ip>:8099/`.
 

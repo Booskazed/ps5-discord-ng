@@ -25,4 +25,7 @@ void hermes_ui_poll(pid_t shell_pid, fn_remote_read_t r_read, fn_remote_write_t 
 /* Clear cached cave/dst pointers when SceShellUI respawns. */
 void hermes_ui_reset(void);
 
+/* Returns 1 if the last hermes_ui_install() freshly hooked vslot (not already installed). */
+int hermes_ui_was_fresh(void);
+
 #endif

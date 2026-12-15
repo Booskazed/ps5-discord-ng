@@ -39,6 +39,7 @@
 static uintptr_t g_cave_addr = 0;
 static uintptr_t g_ac_dst    = 0;
 static uintptr_t g_ov_dst    = 0;
+static int       g_was_fresh = 0;
 
 /* Zero-fill dst while SceShellUI is attached (PT_IO write). The live writer
  * (kernel_proc_copyin, page-table walk) can only write pages already backed by
@@ -60,6 +61,11 @@ void hermes_ui_reset(void) {
     g_cave_addr = 0;
     g_ac_dst    = 0;
     g_ov_dst    = 0;
+    g_was_fresh = 0;
+}
+
+int hermes_ui_was_fresh(void) {
+    return g_was_fresh;
 }
 
 /* Signature bytes for libhermes-0.11.sprx runtime discovery (firmware-independent) */
@@ -706,6 +712,7 @@ int hermes_ui_install(pid_t shell_pid, uintptr_t gadget,
             }
         }
 
+        g_was_fresh = 0;
         slog("[hermes_ui] already installed at vslot=%#lx -> %#lx (cave=%#lx ac_dst=%#lx ov_dst=%#lx)\n",
              (unsigned long)vslot, (unsigned long)cur_slot,
              (unsigned long)g_cave_addr, (unsigned long)g_ac_dst, (unsigned long)g_ov_dst);
@@ -828,6 +835,7 @@ int hermes_ui_install(pid_t shell_pid, uintptr_t gadget,
     g_cave_addr = cave;
     g_ac_dst    = ac_dst;
     g_ov_dst    = ov_dst;
+    g_was_fresh = 1;
     slog("[hermes_ui] INSTALLED dynamic Hermes hook vslot=%#lx -> %#lx (chained=%#lx, ac_dst=%#lx, ov_dst=%#lx)\n",
          (unsigned long)vslot, (unsigned long)new_slot, (unsigned long)cur_slot,
          (unsigned long)ac_dst, (unsigned long)ov_dst);
