@@ -248,6 +248,7 @@ static int g_want_stop = 0;
 static int g_waiting_voice_claim = 0;
 static int g_use_bridge = 0;
 static uint64_t g_connect_start_ms = 0;
+static uint64_t g_connect_timeout_ms = 0; /* when a start last gave up after 15 s */
 static stream_avcap_cfg_t g_req_cfg = { 1280, 720, 30, 5000000, 128000, 0 };
 
 /* ---- SceDiscordDaemon (libdiscord.sprx) bridge cave layout ---- */
@@ -1532,6 +1533,7 @@ static void *main_gw_thread(void *arg) {
                          g_stream_retry_cnt);
                 } else {
                     slog("[gw] connect timed out after 15s -> resetting to idle\n");
+                    g_connect_timeout_ms = t;
                     g_st.state = STREAM_STATE_IDLE;
                     g_stream_retry_cnt = 0;
                     snprintf(g_st.last_error, sizeof(g_st.last_error), "connect timeout");
@@ -1575,6 +1577,17 @@ static void *main_gw_thread(void *arg) {
                                 if (g_stream_key.empty()) g_stream_key = k;
                                 if (g_st.state == STREAM_STATE_CONNECTING && !g_want_stream) {
                                     g_want_stream = 1; /* re-send STREAM_CREATE after the delete */
+                                } else if (g_st.state == STREAM_STATE_IDLE && !g_want_stream &&
+                                           g_st.in_voice && g_connect_timeout_ms &&
+                                           t - g_connect_timeout_ms < 60000) {
+                                    /* This stale stream is why the start the user asked for
+                                     * timed out (seen 40 s after a payload restart): start
+                                     * again once it is deleted instead of leaving them idle. */
+                                    slog("[bridge] restarting the Go Live that timed out on it\n");
+                                    g_connect_timeout_ms = 0;
+                                    g_want_stream = 1;
+                                    g_st.state = STREAM_STATE_CONNECTING;
+                                    g_st.last_error[0] = '\0';
                                 }
                             }
                         } else {
@@ -2012,6 +2025,7 @@ extern "C" int stream_gw_request_start(uint32_t width, uint32_t height, uint32_t
     g_want_stream = 1;
     g_want_stop = 0;
     g_stream_retry_cnt = 0;
+    g_connect_timeout_ms = 0;
     pthread_mutex_unlock(&g_mtx);
     return 0;
 }
@@ -2038,6 +2052,7 @@ extern "C" void stream_gw_request_stop(void) {
     pthread_mutex_lock(&g_mtx);
     g_want_stop = 1;
     g_stream_retry_cnt = 0;
+    g_connect_timeout_ms = 0; /* the user stopped: don't restart a timed-out start */
     g_stream_stop.store(1);
     if (g_st.state == STREAM_STATE_LIVE || g_st.state == STREAM_STATE_CONNECTING)
         g_st.state = STREAM_STATE_STOPPING;
