@@ -396,7 +396,8 @@ struct media_ctx {
 #define ABR_CLEAN_PERMILLE  10u     /* 1 %: counts toward a step up */
 #define ABR_DOWN_HOLD_MS    10000u  /* between two steps down */
 #define ABR_UP_AFTER_MS     120000u /* clean time, and time since any step, before a step up */
-#define ABR_CEILING_MS      600000u /* a step up undone within a minute caps steps up for 10 min */
+#define ABR_UP_FAILED_MS    180000u /* a step up undone within 3 min ... */
+#define ABR_CEILING_MS      600000u /* ... caps steps up below it for 10 min */
 #define ABR_FLOOR_BPS       2000000u
 
 struct abr_state {
@@ -430,13 +431,18 @@ static uint32_t abr_step(abr_state *a, uint32_t sent, uint32_t lost, uint64_t no
     int severe = permille >= ABR_SEVERE_PERMILLE;
     if (permille >= ABR_HIGH_PERMILLE) a->high_windows++;
     else a->high_windows = 0;
-    a->clean_ms = permille <= ABR_CLEAN_PERMILLE ? a->clean_ms + ABR_WINDOW_MS : 0;
+    /* A quiet scene (menu, static view) sends a fraction of the bitrate: no loss
+     * there says nothing about whether the link carries more, so such a window
+     * neither counts toward a step up nor resets the clean time. ~1200 B packets. */
+    uint64_t expected = (uint64_t)a->cur_bps / 8u * (ABR_WINDOW_MS / 1000u) / 1200u;
+    if (permille > ABR_CLEAN_PERMILLE) a->clean_ms = 0;
+    else if ((uint64_t)sent * 2u >= expected) a->clean_ms += ABR_WINDOW_MS;
 
     if ((severe || a->high_windows >= 2) && now - a->last_change >= ABR_DOWN_HOLD_MS) {
         uint32_t next = (uint32_t)((uint64_t)a->cur_bps * 7u / 10u);
         if (next < a->floor_bps) next = a->floor_bps;
         if (next >= a->cur_bps) return 0;
-        if (a->last_up && now - a->last_up < 60000u) {
+        if (a->last_up && now - a->last_up < ABR_UP_FAILED_MS) {
             a->ceiling_bps = a->cur_bps;
             a->ceiling_until = now + ABR_CEILING_MS;
         }
