@@ -70,7 +70,15 @@ static int        g_ra4k_registered = 0;
 static atomic_int g_ra4k_event      = 0;
 static atomic_int g_ra4k_want_run   = 0;
 
+static atomic_int g_ra4k_other_events = 0;
+
 static void ra4k_callback(int id, int event, void *info) {
+    if (id == (int)RA_FID_REMOTEPLAY_4K && event != 1 &&
+        atomic_fetch_add(&g_ra4k_other_events, 1) < 20) {
+        /* Not a reply to our own state change: the arbitrator telling us
+         * something, e.g. another feature (the PS5's recording) wanting room. */
+        slog("[avcap] RA 0xb6 callback event %d (info %s)\n", event, info ? "set" : "none");
+    }
     if (id != (int)RA_FID_REMOTEPLAY_4K || event != 1 || !info) return;
     const uint8_t *res = (const uint8_t *)info;
     uint32_t count = 0;
@@ -94,6 +102,23 @@ static int ra4k_wait(void) {
     return (int)0x81950008;
 }
 
+/* The PS5's own video recording, as the arbitrator names it in
+ * /system/priv/resource_arbitrator_ro/ra-config.json. */
+#define RA_FID_RECORDING_2K 110u /* vcn 20, scaninType 1 */
+#define RA_FID_RECORDING_4K 130u /* vcn 70, scaninType 3 */
+
+/* Read-only: would the arbitrator let the PS5's recording run right now? With a
+ * 4K Go Live the PS5 says "the game is not being recorded", even with clips set
+ * to 1080p, though 70 + 20 fits the encoder budget of 100. These answers tell a
+ * budget/priority limit apart from a capture-input (scan-in) one. */
+void stream_avcap_log_recording_room(const char *when) {
+    if (!g_av.ra_is_exec) return;
+    int r2 = g_av.ra_is_exec((int)RA_FID_RECORDING_2K, "RUNNING");
+    int r4 = g_av.ra_is_exec((int)RA_FID_RECORDING_4K, "RUNNING");
+    slog("[avcap] RA %s: PS5 recording 1080p (110) executable=%d, 4K (130) executable=%d\n",
+         when, r2, r4);
+}
+
 static int ra4k_acquire(void) {
     if (!g_av.ra_set_cb || !g_av.ra_is_exec || !g_av.ra_change_state) {
         slog("[avcap] RA 0xb6 symbols missing\n");
@@ -105,6 +130,7 @@ static int ra4k_acquire(void) {
         if (rc < 0) return rc;
         g_ra4k_registered = 1;
     }
+    stream_avcap_log_recording_room("before the 4K capture");
     int ex = g_av.ra_is_exec((int)RA_FID_REMOTEPLAY_4K, "RUNNING");
     slog("[avcap] RA 0xb6 IsExecutable(RUNNING) -> %d\n", ex);
     if (ex != 1) return ex < 0 ? ex : (int)0x81950008;
@@ -123,6 +149,7 @@ static int ra4k_acquire(void) {
             ra4k_wait();
         return rc;
     }
+    stream_avcap_log_recording_room("with the 4K capture");
     return 0;
 }
 
@@ -364,11 +391,13 @@ stream_avcap_t *stream_avcap_open(const stream_avcap_cfg_t *cfg) {
             slog("[avcap] GetNonVclNalUnitStream(RP4K) failed: %#x\n", rc);
         }
     } else {
+        stream_avcap_log_recording_room("before the 1080p capture");
         if (g_av.ra_change_state) {
             int crc = g_av.ra_change_state(RA_FID_SCREEN_SHARE, "RUNNING", 0, (uint32_t)getpid());
             slog("[avcap] RA ChangeState(165, RUNNING) -> %#x\n", crc);
             if (crc >= 0) c->ra_started = 1;
         }
+        stream_avcap_log_recording_room("with the 1080p capture");
         if (g_av.ra_slot) {
             uint32_t slot = 0xffffffffu, x = 0;
             int srs = g_av.ra_slot(RA_FID_SCREEN_SHARE, &slot, &x);

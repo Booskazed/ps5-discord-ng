@@ -590,6 +590,7 @@ static void *video_pump_thread(void *arg) {
                  (unsigned long long)((t_sum - sum_t) / 1000), rs.video_pkts,
                  rs.send_err, rs.last_errno, rs.rtcp_rx, rs.rtcp_decrypt_err,
                  rs.nack_rx, rs.rtx_tx, rs.rtx_miss, rs.rtx_throttled);
+            stream_avcap_log_recording_room("live");
             sum_t = t_sum;
             sum_audio0 = audio_pkts;
             sum_bytes = sum_kf_bytes = sum_max_frame = 0;

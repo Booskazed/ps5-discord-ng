@@ -26,6 +26,8 @@ void stream_avcap_close(stream_avcap_t *cap);
 
 /* Request an immediate IDR keyframe from the HW encoder. */
 void stream_avcap_request_keyframe(stream_avcap_t *cap);
+/* Logs whether the arbitrator would let the PS5's own video recording run now. */
+void stream_avcap_log_recording_room(const char *when);
 
 /* Blocking read of one Annex-B H.264 frame (SPS+PPS auto-prepended before IDR).
  * Returns frame length in bytes, 0 on privacy-guard skip, or <0 on fatal error.
