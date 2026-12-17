@@ -411,6 +411,18 @@ struct abr_state {
     unsigned high_windows;
 };
 
+/* Pace video at 1.25x the encoder target instead of the 120 Mbit/s ceiling. A 4K
+ * keyframe is 300-400 KB; sent at 120 Mbit/s into a ~12 Mbit/s uplink it overflows
+ * the router queue, its tail is lost, the viewer asks for another keyframe, which
+ * is lost the same way: the freezes in the console logs, at any average bitrate.
+ * The encoder averages ~75 % of its target, so 1.25x still drains its queue. */
+static uint32_t pace_for_bitrate(uint32_t bps) {
+    uint64_t p = (uint64_t)bps * 5u / 4u;
+    if (p < 6000000u) p = 6000000u;
+    if (p > 120000000u) p = 120000000u;
+    return (uint32_t)p;
+}
+
 static void abr_init(abr_state *a, uint32_t bps, uint64_t now) {
     a->enabled = access("/data/discord-ng/no-auto-bitrate", F_OK) != 0;
     a->max_bps = a->cur_bps = bps;
@@ -828,10 +840,11 @@ static void *stream_session_thread(void *arg) {
             uint32_t prev = abr.cur_bps;
             uint32_t next = abr_step(&abr, sent, lost, t);
             if (next) {
-                slog("[abr] %u of %u video packets NACKed in %u s (%u.%u%%) -> bitrate %u -> %u bps, reopening capture\n",
+                slog("[abr] %u of %u video packets NACKed in %u s (%u.%u%%) -> bitrate %u -> %u bps "
+                     "(pacing %u), reopening capture\n",
                      lost, sent, ABR_WINDOW_MS / 1000u,
                      (unsigned)((uint64_t)lost * 100u / sent), (unsigned)((uint64_t)lost * 1000u / sent % 10u),
-                     prev, next);
+                     prev, next, pace_for_bitrate(next));
                 mctx.stop.store(1);
                 if (v_thr) { pthread_join(v_thr, NULL); v_thr = 0; }
                 if (a_thr) { pthread_join(a_thr, NULL); a_thr = 0; }
@@ -864,6 +877,7 @@ static void *stream_session_thread(void *arg) {
                  * STREAM_SET_PAUSED(false) every step is noise for the viewers. */
                 mctx.start_paused.store(abr_reopen ? 0 : 1);
                 abr_reopen = 0;
+                stream_rtp_set_pace_rate(rtp, pace_for_bitrate(cfg.bitrate));
                 pthread_create(&v_thr, NULL, video_pump_thread, &mctx);
                 pthread_create(&a_thr, NULL, audio_pump_thread, &mctx);
                 pumps_started = 1;
@@ -1052,6 +1066,8 @@ static void *stream_session_thread(void *arg) {
                         mctx.audio_ssrc = audio_ssrc;
                         mctx.stop.store(0);
                         mctx.video_dead.store(0);
+                        stream_rtp_set_pace_rate(rtp, pace_for_bitrate(cfg.bitrate));
+                        slog("[stream] pacing video at %u bps\n", pace_for_bitrate(cfg.bitrate));
 
                         pthread_create(&v_thr, NULL, video_pump_thread, &mctx);
                         pthread_create(&a_thr, NULL, audio_pump_thread, &mctx);

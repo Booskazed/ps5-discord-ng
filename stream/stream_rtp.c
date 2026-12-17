@@ -69,6 +69,7 @@ struct stream_rtp {
 
     /* Accessed exclusively from video_pump_thread (send_h264 + poll_rtcp). */
     int64_t pace_deadline_us;
+    int64_t pace_rate_bps; /* 0 = PACE_RATE_BPS; set with the video pump stopped */
     int64_t rtx_win_start_ms;
     uint32_t rtx_win_video;
     uint32_t rtx_prev_video;
@@ -279,8 +280,9 @@ static void pace_video_bytes(stream_rtp_t *r, size_t payload_len) {
     if (r->pace_deadline_us < now) {
         r->pace_deadline_us = now; /* idle/behind: never accumulate burst credit */
     }
+    int64_t rate = r->pace_rate_bps > 0 ? r->pace_rate_bps : PACE_RATE_BPS;
     int64_t wire_bits = (int64_t)(payload_len + PACE_WIRE_OVERHEAD) * 8LL;
-    r->pace_deadline_us += (wire_bits * 1000000LL) / PACE_RATE_BPS;
+    r->pace_deadline_us += (wire_bits * 1000000LL) / rate;
     int64_t ahead = r->pace_deadline_us - now;
     if (ahead >= PACE_MIN_SLEEP_US) {
         usleep((useconds_t)ahead);
@@ -574,6 +576,10 @@ int stream_rtp_poll_rtcp(stream_rtp_t *r) {
         if (n_nacks > 0) rtx_send_nacks(r, nacks, n_nacks);
     }
     return need_keyframe;
+}
+
+void stream_rtp_set_pace_rate(stream_rtp_t *r, uint32_t bps) {
+    if (r) r->pace_rate_bps = (int64_t)bps;
 }
 
 void stream_rtp_take_loss(stream_rtp_t *r, uint32_t *sent, uint32_t *lost) {
