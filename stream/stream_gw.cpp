@@ -396,7 +396,8 @@ struct media_ctx {
 #define ABR_SEVERE_PERMILLE 250u    /* 25 %: one window steps down */
 #define ABR_CLEAN_PERMILLE  10u     /* 1 %: counts toward a step up */
 #define ABR_DOWN_HOLD_MS    10000u  /* between two steps down */
-#define ABR_UP_AFTER_MS     120000u /* clean time, and time since any step, before a step up */
+#define ABR_UP_AFTER_MS     300000u /* clean time, and time since any step, before a step up */
+#define ABR_DAVE_QUIET_MS   10000u  /* after a DAVE epoch/transition (a viewer (re)joining) */
 #define ABR_UP_FAILED_MS    180000u /* a step up undone within 3 min ... */
 #define ABR_CEILING_MS      600000u /* ... caps steps up below it for 10 min */
 #define ABR_FLOOR_BPS       2000000u
@@ -406,6 +407,7 @@ struct abr_state {
     uint32_t max_bps, cur_bps, floor_bps;
     uint32_t ceiling_bps;
     uint64_t ceiling_until, win_start, last_change, last_up, clean_ms;
+    uint64_t quiet_until; /* windows ending before this are not judged */
     unsigned high_windows;
 };
 
@@ -419,6 +421,7 @@ static void abr_init(abr_state *a, uint32_t bps, uint64_t now) {
     a->win_start = a->last_change = now;
     a->last_up = 0;
     a->clean_ms = 0;
+    a->quiet_until = 0;
     a->high_windows = 0;
 }
 
@@ -428,6 +431,10 @@ static uint32_t abr_step(abr_state *a, uint32_t sent, uint32_t lost, uint64_t no
         a->high_windows = 0;
         return 0;
     }
+    /* A viewer (re)joining resets the DAVE group: its catch-up NACKs and keyframe
+     * requests say nothing about the link, and the console logs showed each of
+     * those bursts stepping the bitrate down (then up again minutes later). */
+    if (now < a->quiet_until) return 0;
     uint32_t permille = (uint32_t)((uint64_t)lost * 1000u / sent);
     int severe = permille >= ABR_SEVERE_PERMILLE;
     if (permille >= ABR_HIGH_PERMILLE) a->high_windows++;
@@ -731,6 +738,7 @@ static void *stream_session_thread(void *arg) {
     uint64_t next_reopen_ms = 0;
     abr_state abr;
     int abr_ready = 0;
+    int abr_reopen = 0; /* the pending reopen is a bitrate step: the stream never paused */
 
     uint32_t audio_ssrc = 0, video_ssrc = 0, rtx_ssrc = 0;
     uint64_t hb_interval = 15000;
@@ -831,6 +839,7 @@ static void *stream_session_thread(void *arg) {
                 pumps_started = 0;
                 cap_paused_for_game = 1;
                 next_reopen_ms = t;
+                abr_reopen = 1;
                 cfg.bitrate = next;
                 pthread_mutex_lock(&g_mtx);
                 g_st.bitrate = next;
@@ -850,8 +859,11 @@ static void *stream_session_thread(void *arg) {
                 mctx.loss_sent.store(0);
                 mctx.loss_lost.store(0);
                 abr.win_start = t;
-                /* Keep stream paused until video_pump_thread receives the first real frame */
-                mctx.start_paused.store(1);
+                /* Keep stream paused until video_pump_thread receives the first real frame.
+                 * Not after a bitrate step: the stream never paused, and an extra
+                 * STREAM_SET_PAUSED(false) every step is noise for the viewers. */
+                mctx.start_paused.store(abr_reopen ? 0 : 1);
+                abr_reopen = 0;
                 pthread_create(&v_thr, NULL, video_pump_thread, &mctx);
                 pthread_create(&a_thr, NULL, audio_pump_thread, &mctx);
                 pumps_started = 1;
@@ -878,6 +890,7 @@ static void *stream_session_thread(void *arg) {
             const uint8_t *payload = buf + 3;
             size_t plen = len - 3;
             seq_ack = (int64_t)seq;
+            abr.quiet_until = t + ABR_DAVE_QUIET_MS; /* binary ops are all DAVE MLS traffic */
 
             if (vop == 25) {
                 stream_dave_on_external_sender(dave, payload, plen);
@@ -914,6 +927,9 @@ static void *stream_session_thread(void *arg) {
                     seq_ack = msg["seq"].get<int64_t>();
                 }
                 const json &d = msg.contains("d") ? msg["d"] : json::object();
+                /* A viewer joining (11) or a DAVE transition/epoch (21, 22, 24) */
+                if (vop == 11 || vop == 21 || vop == 22 || vop == 24)
+                    abr.quiet_until = t + ABR_DAVE_QUIET_MS;
 
                 if (vop == 8) { /* HELLO */
                     if (d.contains("heartbeat_interval"))
