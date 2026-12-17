@@ -392,8 +392,8 @@ struct media_ctx {
 };
 
 /* PLI/FIR answered at most this often: a viewer repeats its request until a
- * keyframe arrives, and a 4K one (hundreds of KB) can take longer than that to
- * cross a ~10 Mbit/s link, so each repeat queued another one behind the first. */
+ * keyframe arrives, and a 4K one (up to ~135 KB measured) plus the round trip
+ * can take longer than a repeat, so each repeat queued another one behind it. */
 #define KF_REQ_MIN_MS 500u
 
 /* ---- Automatic bitrate ----
