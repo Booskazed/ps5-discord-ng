@@ -50,10 +50,6 @@ int stream_rtp_send_opus(stream_rtp_t *r, const uint8_t *opus, size_t len, uint3
  */
 int stream_rtp_poll_rtcp(stream_rtp_t *r);
 
-/* Video (and RTX) pacing rate in bit/s on the wire; 0 restores the built-in
- * ceiling. Call only while the video pump is stopped. */
-void stream_rtp_set_pace_rate(stream_rtp_t *r, uint32_t bps);
-
 /* Video packets sent and, of those, how many the receiver NACKed at least once,
  * since the previous call; then clears both (video thread only). */
 void stream_rtp_take_loss(stream_rtp_t *r, uint32_t *sent, uint32_t *lost);
