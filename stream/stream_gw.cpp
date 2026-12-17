@@ -249,6 +249,7 @@ static int g_waiting_voice_claim = 0;
 static int g_use_bridge = 0;
 static uint64_t g_connect_start_ms = 0;
 static uint64_t g_connect_timeout_ms = 0; /* when a start last gave up after 15 s */
+static int g_timeout_retried = 0; /* this start already deleted a leftover stream and retried */
 static stream_avcap_cfg_t g_req_cfg = { 1280, 720, 30, 5000000, 128000, 0 };
 
 /* ---- SceDiscordDaemon (libdiscord.sprx) bridge cave layout ---- */
@@ -381,7 +382,19 @@ struct media_ctx {
      * taken by the session thread for the automatic bitrate (abr_step). */
     std::atomic<uint32_t> loss_sent{0};
     std::atomic<uint32_t> loss_lost{0};
+    /* RTP clock origin for the whole live, set before the first pumps start. The
+     * pumps restart on every capture reopen (bitrate step, game closed, Home
+     * switch); timestamps restarting at 0 each time jumped back by minutes and the
+     * viewer's jitter buffer had to reset (a longer hitch than the reopen). */
+    std::atomic<uint64_t> rtp_base_ms{0};
+    std::atomic<uint32_t> audio_ts_next{0}; /* audio RTP timestamp after the last packet */
+    std::atomic<int> audio_ts_valid{0};
 };
+
+/* PLI/FIR answered at most this often: a viewer repeats its request until a
+ * keyframe arrives, and a 4K one (hundreds of KB) can take longer than that to
+ * cross a ~10 Mbit/s link, so each repeat queued another one behind the first. */
+#define KF_REQ_MIN_MS 500u
 
 /* ---- Automatic bitrate ----
  * The capture runs at a fixed bitrate. When the link can't carry it (the
@@ -396,20 +409,53 @@ struct media_ctx {
 #define ABR_SEVERE_PERMILLE 250u    /* 25 %: one window steps down */
 #define ABR_CLEAN_PERMILLE  10u     /* 1 %: counts toward a step up */
 #define ABR_DOWN_HOLD_MS    10000u  /* between two steps down */
-#define ABR_UP_AFTER_MS     300000u /* clean time, and time since any step, before a step up */
+#define ABR_UP_AFTER_MS     600000u /* clean time, and time since any step, before a step up */
 #define ABR_DAVE_QUIET_MS   10000u  /* after a DAVE epoch/transition (a viewer (re)joining) */
-#define ABR_UP_FAILED_MS    180000u /* a step up undone within 3 min ... */
-#define ABR_CEILING_MS      600000u /* ... caps steps up below it for 10 min */
+#define ABR_UP_FAILED_MS    900000u /* a step up undone within 15 min ... */
+#define ABR_CEILING_S       3600u   /* ... caps steps up below it for an hour */
 #define ABR_FLOOR_BPS       2000000u
+#define ABR_STATE_PATH      "/data/discord-ng/auto-bitrate.txt"
+#define ABR_STATE_MAX_AGE_S (14u * 86400u)
 
 struct abr_state {
     int enabled;
     uint32_t max_bps, cur_bps, floor_bps;
     uint32_t ceiling_bps;
-    uint64_t ceiling_until, win_start, last_change, last_up, clean_ms;
+    uint64_t ceiling_until_s; /* wall clock (time()), so it carries over to the next live */
+    uint64_t win_start, last_change, last_up, clean_ms;
     uint64_t quiet_until; /* windows ending before this are not judged */
     unsigned high_windows;
 };
+
+/* Kept between lives: where the last one settled. Starting every live at the
+ * preset's maximum lost ~40 % of the packets for the first 30-40 s on a link
+ * that carries ~10 Mbit/s, then cost two capture reopens to get back down. */
+static void abr_save(const abr_state *a) {
+    FILE *f = fopen(ABR_STATE_PATH, "w");
+    if (!f) return;
+    fprintf(f, "%u %u %u %llu %llu\n", a->max_bps, a->cur_bps, a->ceiling_bps,
+            (unsigned long long)a->ceiling_until_s, (unsigned long long)time(NULL));
+    fclose(f);
+}
+
+static void abr_load(abr_state *a) {
+    FILE *f = fopen(ABR_STATE_PATH, "r");
+    if (!f) return;
+    unsigned max_bps = 0, cur_bps = 0, ceiling_bps = 0;
+    unsigned long long ceiling_until_s = 0, saved_s = 0;
+    int n = fscanf(f, "%u %u %u %llu %llu", &max_bps, &cur_bps, &ceiling_bps,
+                   &ceiling_until_s, &saved_s);
+    fclose(f);
+    uint64_t now_s = (uint64_t)time(NULL);
+    /* Same preset only, and not from weeks ago (another network, another viewer). */
+    if (n != 5 || max_bps != a->max_bps || saved_s > now_s || now_s - saved_s > ABR_STATE_MAX_AGE_S)
+        return;
+    if (cur_bps >= a->floor_bps && cur_bps < a->max_bps) a->cur_bps = cur_bps;
+    if (ceiling_until_s > now_s && ceiling_bps > 0) {
+        a->ceiling_bps = ceiling_bps;
+        a->ceiling_until_s = ceiling_until_s;
+    }
+}
 
 static void abr_init(abr_state *a, uint32_t bps, uint64_t now) {
     a->enabled = access("/data/discord-ng/no-auto-bitrate", F_OK) != 0;
@@ -417,12 +463,13 @@ static void abr_init(abr_state *a, uint32_t bps, uint64_t now) {
     a->floor_bps = bps / 5 > ABR_FLOOR_BPS ? bps / 5 : ABR_FLOOR_BPS;
     if (a->floor_bps > bps) a->floor_bps = bps;
     a->ceiling_bps = 0;
-    a->ceiling_until = 0;
+    a->ceiling_until_s = 0;
     a->win_start = a->last_change = now;
     a->last_up = 0;
     a->clean_ms = 0;
     a->quiet_until = 0;
     a->high_windows = 0;
+    if (a->enabled) abr_load(a);
 }
 
 /* One 5 s window of sent/lost packets. Returns the new bitrate, or 0 to keep it. */
@@ -452,24 +499,27 @@ static uint32_t abr_step(abr_state *a, uint32_t sent, uint32_t lost, uint64_t no
         if (next >= a->cur_bps) return 0;
         if (a->last_up && now - a->last_up < ABR_UP_FAILED_MS) {
             a->ceiling_bps = a->cur_bps;
-            a->ceiling_until = now + ABR_CEILING_MS;
+            a->ceiling_until_s = (uint64_t)time(NULL) + ABR_CEILING_S;
         }
         a->high_windows = 0;
         a->clean_ms = 0;
         a->last_change = now;
         a->cur_bps = next;
+        abr_save(a);
         return next;
     }
     if (a->clean_ms >= ABR_UP_AFTER_MS && a->cur_bps < a->max_bps &&
         now - a->last_change >= ABR_UP_AFTER_MS) {
         uint32_t cap = a->max_bps;
-        if (now < a->ceiling_until) cap = (uint32_t)((uint64_t)a->ceiling_bps * 9u / 10u);
+        if ((uint64_t)time(NULL) < a->ceiling_until_s)
+            cap = (uint32_t)((uint64_t)a->ceiling_bps * 9u / 10u);
         uint32_t next = (uint32_t)((uint64_t)a->cur_bps * 5u / 4u);
         if (next > cap) next = cap;
         if (next <= a->cur_bps + a->cur_bps / 20u) return 0; /* less than 5 %: not worth a cut */
         a->clean_ms = 0;
         a->last_change = a->last_up = now;
         a->cur_bps = next;
+        abr_save(a);
         return next;
     }
     return 0;
@@ -487,13 +537,17 @@ static void *video_pump_thread(void *arg) {
     }
 
     uint64_t t0_ms = now_ms();
+    uint64_t rtp_base_ms = m->rtp_base_ms.load();
+    if (!rtp_base_ms) rtp_base_ms = t0_ms;
     uint64_t stat_t = t0_ms;
     uint64_t stat_bytes = 0;
     uint32_t stat_frames = 0;
     /* 30 s summary, so a log shows whether video leaves the console and
      * whether the viewer asks for keyframes. */
-    uint64_t sum_t = t0_ms, sum_bytes = 0;
+    uint64_t sum_t = t0_ms, sum_bytes = 0, sum_kf_bytes = 0, sum_max_frame = 0;
     uint32_t sum_frames = 0, sum_kf = 0, sum_enc_fail = 0, sum_kf_req = 0, sum_send_fail = 0;
+    uint32_t sum_kf_merged = 0;
+    uint64_t last_kf_req_ms = 0;
     int last_enc_rc = 0, last_send_errno = 0;
     pthread_mutex_lock(&g_mtx);
     uint64_t sum_audio0 = g_st.audio_packets;
@@ -506,6 +560,7 @@ static void *video_pump_thread(void *arg) {
     while (!m->stop.load() && !g_stream_stop.load()) {
         if (g_stream_force_kf.exchange(0)) {
             stream_avcap_request_keyframe(m->cap);
+            last_kf_req_ms = now_ms();
         }
         uint64_t t_sum = now_ms();
         if (t_sum - loss_t >= 1000) {
@@ -520,11 +575,14 @@ static void *video_pump_thread(void *arg) {
             uint64_t audio_pkts = g_st.audio_packets;
             pthread_mutex_unlock(&g_mtx);
             slog("[video] last %llus: %u frames (%u key, %llu KB), %u encrypt failures (last rc %d), "
-                 "%u send failures (last errno %d), %u keyframe requests; audio %llu packets\n",
+                 "%u send failures (last errno %d), %u keyframe requests (+%u merged); audio %llu packets; "
+                 "keyframe avg %llu KB, largest frame %llu KB\n",
                  (unsigned long long)((t_sum - sum_t) / 1000), sum_frames, sum_kf,
                  (unsigned long long)(sum_bytes / 1024), sum_enc_fail, last_enc_rc,
-                 sum_send_fail, last_send_errno, sum_kf_req,
-                 (unsigned long long)(audio_pkts - sum_audio0));
+                 sum_send_fail, last_send_errno, sum_kf_req, sum_kf_merged,
+                 (unsigned long long)(audio_pkts - sum_audio0),
+                 (unsigned long long)(sum_kf ? sum_kf_bytes / sum_kf / 1024 : 0),
+                 (unsigned long long)(sum_max_frame / 1024));
             stream_rtp_stats_t rs;
             stream_rtp_take_stats(m->rtp, &rs);
             slog("[video] rtp %llus: %u pkts (%u err, errno %d), rtcp %u (%u bad), "
@@ -534,8 +592,8 @@ static void *video_pump_thread(void *arg) {
                  rs.nack_rx, rs.rtx_tx, rs.rtx_miss, rs.rtx_throttled);
             sum_t = t_sum;
             sum_audio0 = audio_pkts;
-            sum_bytes = 0;
-            sum_frames = sum_kf = sum_enc_fail = sum_kf_req = sum_send_fail = 0;
+            sum_bytes = sum_kf_bytes = sum_max_frame = 0;
+            sum_frames = sum_kf = sum_enc_fail = sum_kf_req = sum_send_fail = sum_kf_merged = 0;
             last_enc_rc = last_send_errno = 0;
         }
 
@@ -577,6 +635,7 @@ static void *video_pump_thread(void *arg) {
             g_st.paused = 0;
             pthread_mutex_unlock(&g_mtx);
             stream_avcap_request_keyframe(m->cap);
+            last_kf_req_ms = now_ms();
             slog("[video] Game resumed -> OP 22 STREAM_SET_PAUSED (paused=false) + keyframe\n");
         }
 
@@ -590,22 +649,32 @@ static void *video_pump_thread(void *arg) {
         }
 
         uint64_t t_now = now_ms();
-        uint32_t rtp_ts = (uint32_t)((t_now - t0_ms) * 90ULL);
+        uint32_t rtp_ts = (uint32_t)((t_now - rtp_base_ms) * 90ULL);
         if (stream_rtp_send_h264(m->rtp, enc, out_len, rtp_ts) < 0) {
             sum_send_fail++;
             last_send_errno = errno;
         }
 
         if (stream_rtp_poll_rtcp(m->rtp)) {
-            if (sum_kf_req++ == 0) slog("[video] RTCP PLI/FIR -> RequestKeyFrame\n");
-            stream_avcap_request_keyframe(m->cap);
+            uint64_t t_kf = now_ms();
+            if (last_kf_req_ms && t_kf - last_kf_req_ms < KF_REQ_MIN_MS) {
+                sum_kf_merged++; /* the keyframe asked for just before is still on its way */
+            } else {
+                if (sum_kf_req++ == 0) slog("[video] RTCP PLI/FIR -> RequestKeyFrame\n");
+                stream_avcap_request_keyframe(m->cap);
+                last_kf_req_ms = t_kf;
+            }
         }
 
         stat_bytes += out_len;
         stat_frames++;
         sum_bytes += out_len;
         sum_frames++;
-        if (is_kf) sum_kf++;
+        if (is_kf) {
+            sum_kf++;
+            sum_kf_bytes += out_len;
+        }
+        if (out_len > sum_max_frame) sum_max_frame = out_len;
 
         pthread_mutex_lock(&g_mtx);
         g_st.video_frames++;
@@ -633,7 +702,14 @@ static void *audio_pump_thread(void *arg) {
     media_ctx *m = (media_ctx *)arg;
     uint8_t opus[1276];
     uint8_t enc[1500];
-    uint32_t rtp_ts = 0;
+    /* Opus RTP runs at 48 kHz. Carry on from the live's clock origin, and never
+     * behind the last packet sent before a reopen. */
+    uint64_t rtp_base_ms = m->rtp_base_ms.load();
+    uint32_t rtp_ts = rtp_base_ms ? (uint32_t)((now_ms() - rtp_base_ms) * 48ULL) : 0;
+    if (m->audio_ts_valid.load()) {
+        uint32_t next = m->audio_ts_next.load();
+        if ((int32_t)(next - rtp_ts) > 0) rtp_ts = next;
+    }
 
     slog("[audio] pump started\n");
     while (!m->stop.load() && !g_stream_stop.load()) {
@@ -660,6 +736,8 @@ static void *audio_pump_thread(void *arg) {
             pthread_mutex_unlock(&g_mtx);
         }
         rtp_ts += 960;
+        m->audio_ts_next.store(rtp_ts);
+        m->audio_ts_valid.store(1);
     }
 
     slog("[audio] pump stopped\n");
@@ -1034,6 +1112,10 @@ static void *stream_session_thread(void *arg) {
 
                     /* Start Avcap2 HW capture & pumps! */
                     if (!pumps_started) {
+                        /* The automatic bitrate starts where the last live of this
+                         * preset settled (OP 12 above still announces the preset's). */
+                        abr_init(&abr, cfg.bitrate, now_ms());
+                        if (abr.enabled) cfg.bitrate = abr.cur_bps;
                         cfg.full_screen = (uint32_t)want_full_screen();
                         cap = stream_avcap_open(&cfg);
                         if (!cap) {
@@ -1052,6 +1134,7 @@ static void *stream_session_thread(void *arg) {
                         mctx.audio_ssrc = audio_ssrc;
                         mctx.stop.store(0);
                         mctx.video_dead.store(0);
+                        mctx.rtp_base_ms.store(now_ms());
 
                         pthread_create(&v_thr, NULL, video_pump_thread, &mctx);
                         pthread_create(&a_thr, NULL, audio_pump_thread, &mctx);
@@ -1067,11 +1150,13 @@ static void *stream_session_thread(void *arg) {
                         pthread_mutex_unlock(&g_mtx);
                         slog("[stream] === GO LIVE ACTIVE (%ux%u@%u %u bps) ===\n",
                              cfg.width, cfg.height, cfg.fps, cfg.bitrate);
-                        abr_init(&abr, cfg.bitrate, now_ms());
+                        abr.win_start = abr.last_change = now_ms();
                         abr_ready = 1;
                         if (abr.enabled)
-                            slog("[abr] automatic bitrate on: %u..%u bps (off: create /data/discord-ng/no-auto-bitrate)\n",
-                                 abr.floor_bps, abr.max_bps);
+                            slog("[abr] automatic bitrate on: %u..%u bps, starting at %u%s "
+                                 "(off: create /data/discord-ng/no-auto-bitrate)\n",
+                                 abr.floor_bps, abr.max_bps, abr.cur_bps,
+                                 abr.cur_bps < abr.max_bps ? " where the last live settled" : "");
                         else
                             slog("[abr] automatic bitrate off (/data/discord-ng/no-auto-bitrate)\n");
                     }
@@ -1547,6 +1632,17 @@ static void *main_gw_thread(void *arg) {
                     g_stream_not_before_ms = t + 2000ULL * (uint64_t)g_stream_retry_cnt;
                     slog("[gw] connect timed out after 15s -> auto-reconnect attempt %d/5\n",
                          g_stream_retry_cnt);
+                } else if (!g_timeout_retried && g_st.in_voice && g_st.channel_id[0] && g_st.user_id[0]) {
+                    /* No answer at all to STREAM_CREATE: Discord still holds a stream of
+                     * ours, left by the previous run of the payload, and answers nothing
+                     * until it is gone (a console log showed it expiring 2 min later).
+                     * Delete it by its key and ask again, once. */
+                    g_timeout_retried = 1;
+                    g_stream_key = g_st.guild_id[0]
+                        ? std::string("guild:") + g_st.guild_id + ":" + g_st.channel_id + ":" + g_st.user_id
+                        : std::string("call:") + g_st.channel_id + ":" + g_st.user_id;
+                    g_want_stream = 1; /* the branch above sends OP 19, then OP 18 1.5 s later */
+                    slog("[gw] connect timed out after 15s -> deleting a leftover stream of ours, then retrying\n");
                 } else {
                     slog("[gw] connect timed out after 15s -> resetting to idle\n");
                     g_connect_timeout_ms = t;
@@ -1595,7 +1691,7 @@ static void *main_gw_thread(void *arg) {
                                     g_want_stream = 1; /* re-send STREAM_CREATE after the delete */
                                 } else if (g_st.state == STREAM_STATE_IDLE && !g_want_stream &&
                                            g_st.in_voice && g_connect_timeout_ms &&
-                                           t - g_connect_timeout_ms < 60000) {
+                                           t - g_connect_timeout_ms < 300000) {
                                     /* This stale stream is why the start the user asked for
                                      * timed out (seen 40 s after a payload restart): start
                                      * again once it is deleted instead of leaving them idle. */
@@ -2042,6 +2138,7 @@ extern "C" int stream_gw_request_start(uint32_t width, uint32_t height, uint32_t
     g_want_stop = 0;
     g_stream_retry_cnt = 0;
     g_connect_timeout_ms = 0;
+    g_timeout_retried = 0;
     pthread_mutex_unlock(&g_mtx);
     return 0;
 }
@@ -2069,6 +2166,7 @@ extern "C" void stream_gw_request_stop(void) {
     g_want_stop = 1;
     g_stream_retry_cnt = 0;
     g_connect_timeout_ms = 0; /* the user stopped: don't restart a timed-out start */
+    g_timeout_retried = 0;
     g_stream_stop.store(1);
     if (g_st.state == STREAM_STATE_LIVE || g_st.state == STREAM_STATE_CONNECTING)
         g_st.state = STREAM_STATE_STOPPING;

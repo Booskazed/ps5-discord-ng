@@ -630,6 +630,7 @@ void stream_avcap_close(stream_avcap_t *c) {
 void stream_avcap_request_keyframe(stream_avcap_t *c) {
     if (c && c->v_started && c->vh) {
         g_av.RequestKeyFrame(c->vh);
+        c->v_frames = 0; /* the periodic keyframe counts from this one */
     }
 }
 
@@ -691,9 +692,13 @@ int stream_avcap_read_video(stream_avcap_t *c,
     if (n < 0) return n;
 
     /* Remote Play's default config only emits an initial IDR, so request a
-     * periodic keyframe every ~2 s in addition to RTCP PLI/FIR. */
+     * periodic keyframe in addition to RTCP PLI/FIR. Every 10 s, not 2: a 4K IDR
+     * runs to hundreds of KB, so one every 2 s spent a large share of the bitrate
+     * on them, and on a ~10 Mbit/s link each one holds the frames behind it for a
+     * few hundred ms (a hitch every 2 s). A viewer that loses a frame asks for
+     * one with PLI. */
     if (c->use_rp4k) {
-        uint32_t interval = (c->cfg.fps >= 60) ? 120u : 60u;
+        uint32_t interval = (c->cfg.fps >= 60) ? 600u : 300u;
         if (++c->v_frames >= interval) {
             c->v_frames = 0;
             g_av.RequestKeyFrame(c->vh);
